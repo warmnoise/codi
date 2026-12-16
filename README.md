@@ -1,96 +1,184 @@
-# Merchant OS — El Punto de Venta Completo en tu Celular
+# Merchant OS
 
-> **Convierte cualquier teléfono Android en una terminal de cobro omnicanal, caja registradora, libreta de fiado, inventario con escáner y centro administrativo de equipo — sin rentas mensuales, sin lectores costosos y sin depender de una computadora.**
+**Tu celular Android es todo el punto de venta de tu tienda: cobra con CoDi (vía `pey`), efectivo, tarjeta o link, escanea códigos de barras, lleva tu caja, libreta de fiado, inventario y equipo — sin terminales caras, sin PC y sin rentas mensuales.**
 
----
-
-## El problema que resolvemos
-
-Millones de tienditas, abarrotes, fondas, papelerías y comercios de barrio siguen fuera del ecosistema digital porque los puntos de venta tradicionales exigen **hardware propietario caro, computadoras fijas, terminales con comisiones o rentas mensuales**.
-
-**Merchant OS** invierte ese modelo: **todo gira en torno al celular**. Un solo teléfono (o un grupo de teléfonos sincronizados para dueño, gerentes y cajeros) basta para cobrar, controlar la caja, fiar con límites, escanear productos y cerrar el día.
+> Proyecto independiente integrado con **CoDi** de Banco de México mediante el API oficial de **pey** para el **Hackatón México 2026**.
 
 ---
 
-## ¿Qué puede hacer Merchant OS hoy?
+## En 30 segundos: ¿Qué resuelve Merchant OS?
 
-### 1. Cobros omnicanal desde el celular (`VENDER`)
-- **QR CoDi en vivo (Banxico / `api.pey.mx`)**: genera códigos QR CoDi reales con referencia numérica bancaria de 7 dígitos (`REF. BANCO`), `ID CODI / PEY`, monto exacto, expiración configurable (`600s`) y pantalla de comprobante compartible/descargable.
-- **Link de cobro**: genera enlaces de pago listos para compartir por WhatsApp o portapapeles.
-- **Pago en Efectivo y Pago con Tarjeta (`OTROS`)**: registra cobros alternativos en un toque y te lleva directo al **Historial del día**, actualizando ventas y movimientos de caja al instante.
-- **Escáner de código de barras con la cámara del celular (`OTROS`)**: lectura en tiempo real (`BarcodeDetector` + entrada manual) conectada al inventario de **Stock** para cargar nombre y precio directo en la calculadora.
+Millones de tienditas, abarrotes, fondas, papelerías y comercios de barrio operan sin software de punto de venta porque las soluciones tradicionales exigen **hardware propietario, computadoras fijas, lectores con comisiones por venta o rentas mensuales**.
 
-### 2. Operación completa de tienda en el bolsillo
-- **Cajas y Finanzas (`CAJA`)**:
-  - Cálculo en tiempo real de **Utilidad Operativa Estimada** y **Efectivo Esperado en Caja**.
-  - Desglose financiero: *Ventas Netas*, *Cobros Efectivos (Caja + Digital)*, *Cuentas por Cobrar (Fiado)*, *Costo Mercancía (COGS)*, *Ingresos sin Costo Conocido* y *Gastos Operativos*.
-  - Registro de **entradas y gastos extraordinarios** con motivo obligatorio.
-  - **Exportación CSV mensual para contador** en un clic.
-- **Libreta de Fiado (`FIADO`)**:
-  - Alta de clientes con teléfono (10 dígitos) y **límite de crédito**.
-  - Botón **`+ FIAR`** (valida que no se exceda el límite) y **`ABONAR`** (abono parcial o liquidación total con registro automático en caja).
-- **Stock e Inventario (`STOCK`)**:
-  - Alta manual de productos (nombre, SKU, código de barras, precio de venta y costo unitario) y listado inmediato de productos registrados.
-  - Directorio de **proveedores** con teléfono.
-- **Historial de Operaciones (`HISTORIAL`)**:
-  - Auditoría de **ventas registradas del día** (CoDi, Efectivo, Tarjeta) y **movimientos de caja** filtrables (`TODOS`, `ENTRADAS`, `GASTOS`).
+**Merchant OS** convierte **cualquier teléfono Android** (y un grupo de teléfonos sincronizados para dueño y cajeros) en una terminal completa de mostrador y administración comercial:
 
-### 3. Administración en grupo y operación Offline-First (`EQUIPO`)
-- **Roles por tienda**: el dueño (`OWNER`) puede operar como dispositivo principal, crear usuarios para **cajeros** y **gerentes**, rotar credenciales y controlar accesos.
-- **Funciona con o sin servidor**:
-  - **Modo autónomo en APK**: persistencia local en el teléfono (`localStorage` para ventas, caja, fiado y stock) y generación directa de QR CoDi vía `CapacitorHttp` contra `https://api.pey.mx`.
-  - **Modo sincronizado con API**: respaldo en SQLite, sesiones Bearer, idempotencia, recuperación por snapshot (`/restore`) y recepción de webhooks CoDi (`Standard Webhooks`).
+- **Cero hardware externo**: cobras, escaneas productos con la cámara del celular, cierras caja y administras tu equipo desde el mismo teléfono.
+- **Cobros omnicanal**: QR CoDi en vivo (vía `api.pey.mx`), Link de cobro, Efectivo y Tarjeta desde un teclado rápido.
+- **Operación real de tienda**: Caja y utilidad operativa en tiempo real, Libreta de fiado con límites y abonos, Stock con escáner de barras, Historial del día y exportación CSV para contador.
+- **Offline-first + Modo Grupo**: funciona de forma autónoma en el celular (`localStorage` + APK nativo) o sincronizado por tienda con roles (`OWNER` y `CASHIER`) sobre SQLite.
+
+<p align="center">
+  <img src="docs/assets/capturas/demo-flujo.gif" width="240" alt="Demostración en vivo en Xiaomi: escáner de código de barras cargando precio automático e historial del día" />
+</p>
 
 ---
 
-## Arquitectura del Monorepo
+## Impacto y contexto en México
 
-```text
-codi/
-├── apps/
-│   ├── front/          # React 19 + TypeScript + Vite + Tailwind + Capacitor 7 (Web & APK Android)
-│   └── api/            # Node.js + TypeScript + SQLite + Adaptador oficial api.pey.mx + Webhooks
-└── packages/
-    └── domain/         # Contratos, máquina de estados de pago, cliente API y controlador compartido
+- **Más de 1 millón de abarrotes**: los [Censos Económicos 2024 del INEGI](https://www.inegi.org.mx/contenidos/programas/ce/2024/doc/rd_infcom_ce24.pdf) registran **1,063,448 establecimientos** y **2,132,756 personas ocupadas** en el comercio al por menor de abarrotes y alimentos.
+- **Baja adopción de terminales**: en la [Encuesta #25 Pulso de la Tiendita de Barrio 2025 de ANPEC](https://www.anpec.com.mx/encuestas/10Encuesta25.pdf), solo **13.8%** de 3,000 comerciantes encuestados cuenta con terminal bancaria.
+- **El costo de las comisiones**: según [Banxico](https://www.banxico.org.mx/sistemas-de-pago/codi-cobro-digital-banco-me.html), CoDi no genera comisiones adicionales por transferencia electrónica, mientras que las tasas de descuento de tarjeta por agregador promedian entre **1.42% y 3.55%** ([reporte Banxico](https://www.banxico.org.mx/servicios/tasas-de-descuento-para-tarjetas-de-debito-por-gir/%7B26C0F4CD-F244-5486-EFD5-E0B212ACF2D3%7D.pdf)).
+
+---
+
+## Cómo funciona en mostrador (en 3 pasos)
+
+1. **Captura o escanea**: ingresa el monto en la calculadora **VENDER** o escanea el código de barras del producto con la cámara (**OTROS → Escanear código de barras**) para cargar su precio automáticamente desde **Stock**.
+2. **Elige cómo cobrar**: genera un **QR CoDi** en vivo (`api.pey.mx`), envía un **Link de cobro**, o registra **Efectivo / Tarjeta** en un toque.
+3. **Control total al instante**: cada cobro actualiza **Historial**, **Cajas y Finanzas** (utilidad, efectivo esperado y CSV contable) y, si es a crédito, la **Libreta de fiado**.
+
+---
+
+## Evidencia visual real (Xiaomi físico — Android)
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/capturas/01-vender-otros.png" width="185" alt="Calculadora y menú Otros métodos" /></td>
+    <td align="center"><img src="docs/assets/capturas/02-codi-qr.png" width="185" alt="QR CoDi en vivo con referencia bancaria e ID pey" /></td>
+    <td align="center"><img src="docs/assets/capturas/03-pago-confirmado.png" width="185" alt="Comprobante de pago confirmado" /></td>
+    <td align="center"><img src="docs/assets/capturas/07-escaner-barras.png" width="185" alt="Auto-carga de precio al escanear código de barras" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>1. Vender y Otros</b><br/>Efectivo, Tarjeta y Escáner.</td>
+    <td align="center"><b>2. QR CoDi en vivo</b><br/>Payload Banxico completo + <code>REF. BANCO</code>.</td>
+    <td align="center"><b>3. Pago confirmado</b><br/>Comprobante con referencia y hora.</td>
+    <td align="center"><b>4. Escáner → Precio</b><br/>Lee código y carga <code>$22.00</code> automático.</td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/assets/capturas/04-caja-finanzas.png" width="185" alt="Cajas y Finanzas con desglose y CSV" /></td>
+    <td align="center"><img src="docs/assets/capturas/05-fiado.png" width="185" alt="Libreta de fiado con +Fiar y Abonar" /></td>
+    <td align="center"><img src="docs/assets/capturas/06-stock.png" width="185" alt="Inventario Stock y proveedores" /></td>
+    <td align="center"><img src="docs/assets/capturas/09-equipo.png" width="185" alt="Equipo y roles de tienda" /></td>
+  </tr>
+  <tr>
+    <td align="center"><b>5. Caja y Finanzas</b><br/>Utilidad, efectivo y CSV mensual.</td>
+    <td align="center"><b>6. Libreta de Fiado</b><br/><code>+ FIAR</code> con límite y <code>ABONAR</code>.</td>
+    <td align="center"><b>7. Stock y Proveedores</b><br/>Alta con SKU, barras y costo.</td>
+    <td align="center"><b>8. Equipo (Grupo)</b><br/>Roles <code>OWNER</code> / <code>CASHIER</code> y sync.</td>
+  </tr>
+</table>
+
+---
+
+## Flujo de integración CoDi con `pey`
+
+```mermaid
+sequenceDiagram
+    participant C as Celular (Merchant OS)
+    participant API as Backend (@merchant-os/api)
+    participant PEY as API pey (https://api.pey.mx)
+    participant B as App Bancaria del Cliente
+
+    C->>API: POST /v1/payments/codi-qr (monto, concepto, idempotencyKey)
+    API->>PEY: POST /codi/qr (amount MXN, concept <=40, numRef 7 digitos, expiration >=360s)
+    PEY-->>API: id + qrString (payload Banxico CoDi)
+    API-->>C: qrString + numRef + codiQrId
+    C->>C: Renderiza QR ISO/IEC 18004 (versiones 1-40, libreria qrcode)
+    B->>PEY: Cliente escanea QR y autoriza pago CoDi
+    PEY->>API: POST /v1/webhooks/pey (Standard Webhooks HMAC + anti-replay)
+    API-->>C: Estado CONFIRMED via polling /v1/payments/:id
 ```
 
-### Ramas del repositorio
-- `merchant-os`: rama principal del producto completo (App Android nativa con Capacitor + Web + API + documentación).
-- `feat/android-apk`: rama de trabajo de la integración Capacitor Android y flujo directo en celular.
-- `web`: versión web pura de `apps/front`.
-- `main`: base original del backend (`@merchant-os/api`) y dominio (`@merchant-os/domain`).
+> **Nota sobre modos de ejecución:** En **modo sincronizado con backend** (`apps/api` expuesto con HTTPS TLS público registrado en `portal.pey.mx`), la confirmación automática llega por webhook firmado (`Standard Webhooks`) y se refleja vía polling. En **modo APK autónomo de prueba** (`VITE_PEY_DIRECT_QR=true`), el teléfono genera el QR CoDi directo contra `api.pey.mx` vía `CapacitorHttp` y utiliza confirmación manual en pantalla (`CONFIRMAR PAGO RECIBIDO`) al no contar el teléfono con endpoint HTTPS público para webhooks.
 
 ---
 
-## Stack Tecnológico
+## Arquitectura actual (rama `merchant-os`)
 
-- **Mobile Nativo & Web**: React 19, TypeScript, Vite 8, Tailwind CSS v4, React Router, Capacitor 7 (`CapacitorHttp`, `Camera`), `qrcode` (ISO/IEC 18004 versiones 1–40).
-- **Backend & Pagos**: Node.js 24 (`--experimental-strip-types`), SQLite (`node:sqlite`), integración oficial `https://api.pey.mx` (`POST /codi/qr`, `POST /payment-link/create`), verificación HMAC `Standard Webhooks`.
-- **Monorepo**: `pnpm` workspaces.
+```mermaid
+flowchart LR
+    subgraph Mobile["App Android Nativa / Web (apps/front)"]
+        UI["React 19 + Vite 8 + Tailwind v4"]
+        CAP["Capacitor 7 (Android APK + CapacitorHttp)"]
+        LS["Persistencia local (localStorage)"]
+    end
+
+    subgraph Shared["Dominio Compartido (packages/domain)"]
+        FSM["Maquina de estados de pago + Dinero en centavos"]
+        SYNC["Outbox Sync + Standard Webhooks + Auth"]
+    end
+
+    subgraph Server["Backend Opcional Grupo (apps/api)"]
+        HTTP["Node.js 24 HTTP + Bearer Auth + RBAC"]
+        DB["SQLite (node:sqlite, 15+ tablas)"]
+        PEY["HttpPeyClient (api.pey.mx)"]
+    end
+
+    UI --> CAP
+    UI --> LS
+    UI --> Shared
+    CAP -->|HTTPS /api| HTTP
+    HTTP --> Shared
+    HTTP --> DB
+    HTTP --> PEY
+```
+
+### Estructura del monorepo
+- `apps/front/`: frontend React 19 + TypeScript + Vite 8 + Tailwind CSS v4 + **Capacitor 7** (`apps/front/android/`). Es la app móvil y web activa en esta rama.
+- `apps/api/`: servidor Node.js 24 con SQLite (`node:sqlite`), autenticación Bearer/PBKDF2, sincronización multi-dispositivo (`/v1/sync/mutations`, `/v1/stores/:id/restore`), adaptador `api.pey.mx` (`HttpPeyClient`) e ingress aislado para webhooks (`webhook-ingress`).
+- `packages/domain/`: contratos de dominio, máquina de estados de pago, motor de tienda, aritmética entera en centavos y utilidades de validación HMAC.
+- `docs/engineering/`: auditorías técnicas y [benchmark comparativo de README](docs/engineering/readme-benchmark.md).
+
+*(Nota: la antigua carpeta `apps/mobile` de React Native fue removida en el historial de esta rama y reemplazada por `apps/front` + Capacitor 7.)*
 
 ---
 
-## Guía rápida de ejecución
+## Estado real de las funcionalidades (auditoría verificada)
 
-### 1. Instalar dependencias y verificar tipos
+| Capacidad | Estado | Evidencia / Detalle real |
+|---|---|---|
+| **Calculadora VENDER y cobro Efectivo / Tarjeta** | `IMPLEMENTADA Y VERIFICADA` | `apps/front/src/pages/calculator/Calculator.tsx` probado en Xiaomi; registra venta y navega a Historial. |
+| **Generación de QR CoDi (`POST /codi/qr`)** | `IMPLEMENTADA Y VERIFICADA` | `HttpPeyClient` + `createDirectPeyCodiQr` + encoder `qrcode` (versiones 1–40 para payloads Banxico de 472 bytes). Probado en vivo contra `https://api.pey.mx`. |
+| **Confirmación automática CoDi por webhook** | `IMPLEMENTADA` | `POST /v1/webhooks/pey` con verificación `Standard Webhooks` (`timingSafeEqual`) probada en suite E2E; requiere servidor con HTTPS público registrado en `portal.pey.mx`. |
+| **Confirmación manual de cobro CoDi en APK** | `IMPLEMENTADA Y VERIFICADA` | Botón `CONFIRMAR PAGO RECIBIDO` en `QRWindow` con `REF. BANCO`, `ID CODI / PEY` y comprobante en `PaymentApproved`. |
+| **Link de cobro (`POST /payment-link/create`)** | `IMPLEMENTADA` | Endpoint en `apps/api` y cliente en `apps/front` (requiere sesión de tienda en `Equipo`). |
+| **Escáner de código de barras + enlace a Stock** | `IMPLEMENTADA Y VERIFICADA` | `BarcodeScannerModal` (cámara `BarcodeDetector` + captura manual) conectado a `pinocchio_stock_products` para cargar precio automático. |
+| **Cajas, Finanzas y exportación CSV** | `IMPLEMENTADA Y VERIFICADA` | `CashAndFinances.tsx` + `financeCalculations.ts`; ventas netas, efectivo esperado, entradas/gastos extraordinarios y CSV contable. |
+| **Libreta de Fiado (`+ FIAR` y `ABONAR`)** | `IMPLEMENTADA Y VERIFICADA` | `Fiado.tsx` + `useFiadoBook.ts`; alta de clientes, validación de límite de crédito, abono parcial/total con reflejo en caja y persistencia local. |
+| **Stock y Proveedores** | `IMPLEMENTADA Y VERIFICADA` | `Stock.tsx` + `useStockManager.ts`; alta, listado y persistencia local + hidratación vía `/restore` con sesión `OWNER`. |
+| **Equipo, roles (`OWNER`/`CASHIER`) y Sync** | `IMPLEMENTADA Y VERIFICADA` | `Team.tsx` + `apps/api` SQLite; alta de usuarios, cambio de rol, desactivación y pruebas multi-dispositivo verificadas. |
+| **Pruebas automatizadas (`domain` + `api`)** | `IMPLEMENTADA Y VERIFICADA` | `pnpm typecheck` en verde y `pnpm test` con **35/35 pruebas pasando** (13 en `@merchant-os/domain`, 22 en `@merchant-os/api`). |
+
+---
+
+## Pruébalo en 2 minutos
+
+### Requisitos
+- Node.js `>= 24.0.0` y `pnpm` (`pnpm@12.29.0`)
+- Para compilar APK Android: JDK 17 y Android SDK (opcional si solo pruebas en Web)
+
+### 1. Clonar, instalar y verificar pruebas
 ```bash
+git clone -b merchant-os https://github.com/warmnoise/codi.git
+cd codi
 pnpm install
 pnpm typecheck
+pnpm test
 ```
 
-### 2. Levantar la API local (opcional para modo grupo / webhooks)
-Copia `apps/api/.env.example` a `apps/api/.env`, completa tus llaves de `portal.pey.mx` y ejecuta:
+### 2. Levantar el backend local (`@merchant-os/api`)
 ```bash
+cp apps/api/.env.example apps/api/.env
+# Edita apps/api/.env con tus credenciales de portal.pey.mx (PEY_API_KEY, PEY_WEBHOOK_SECRET)
 pnpm --filter @merchant-os/api dev
 ```
 
-### 3. Ejecutar en Web
+### 3. Probar en Web (navegador o celular en la misma red)
 ```bash
 pnpm --filter pinocchio-r-front dev --host
 ```
 
 ### 4. Compilar e instalar el APK nativo en Android
-Configura `apps/front/.env.production` si deseas habilitar el modo QR directo (`VITE_PEY_DIRECT_QR=true`, `VITE_PEY_BASE_URL=https://api.pey.mx`, `VITE_PEY_API_KEY=...`) y ejecuta:
 ```bash
 pnpm --filter pinocchio-r-front android:apk
 adb install -r apps/front/android/app/build/outputs/apk/debug/app-debug.apk
@@ -99,7 +187,15 @@ adb install -r apps/front/android/app/build/outputs/apk/debug/app-debug.apk
 ---
 
 ## Seguridad y cumplimiento (Hackatón México)
-- **Nombre e independencia**: **Merchant OS** es una solución independiente integrada con **CoDi** mediante el API oficial de **pey** (no es un producto oficial de pey ni de Banco de México).
-- **Resguardo de credenciales**: las llaves (`PEY_API_KEY`, `PEY_WEBHOOK_SECRET`, `AUTH_TOKEN_SECRET`) viven exclusivamente en el backend (`apps/api/.env`, excluido de Git) y **nunca** deben incluirse en repositorios públicos ni en compilaciones cliente distribuidas a terceros. El modo directo (`VITE_PEY_DIRECT_QR`) es únicamente para pruebas locales controladas en dispositivo de desarrollo.
-- **Validación criptográfica**: `apps/api` verifica las firmas `webhook-id`, `webhook-timestamp` y `webhook-signature` (`Standard Webhooks`) con `timingSafeEqual` y deduplicación por `provider_transaction_id`.
-- **Originalidad y dependencias**: la integración con CoDi vía el API de pey, el backend SQLite, el dominio compartido y la app móvil Android con Capacitor se construyeron durante el Periodo de Construcción usando librerías open source (`React`, `Vite`, `Tailwind CSS`, `Capacitor`, `qrcode`).
+
+- **Independencia de marca**: **Merchant OS** es un producto independiente integrado con **CoDi** mediante el API oficial de **pey** (no representa un producto oficial de pey ni de Banco de México).
+- **Resguardo de credenciales**: `apps/api/.env`, `apps/front/.env.production` y `*.db` están excluidos en `.gitignore`. En distribución pública, las credenciales `PEY_API_KEY` y `PEY_WEBHOOK_SECRET` deben vivir **exclusivamente en el servidor** (`apps/api`), nunca embebidas en clientes públicos.
+- **Integridad de webhooks**: `apps/api` valida firma HMAC (`webhook-id`, `webhook-timestamp`, `webhook-signature`) con `timingSafeEqual`, ventana anti-replay y deduplicación por `provider_transaction_id`.
+
+---
+
+## Roadmap
+
+- **Corto plazo**: publicación de backend con TLS + webhook público en `portal.pey.mx` para confirmación push automática en el APK sin servidor local; lectura de códigos de barras directos en pantalla de Stock.
+- **Mediano plazo**: impresión térmica Bluetooth ESC/POS de tickets y cortes de caja desde Android; recordatorios de abono de fiado por WhatsApp.
+- **Largo plazo**: analítica de inventario de baja rotación y reportes fiscales simplificados para comercios de barrio.
