@@ -10,6 +10,7 @@ function Fiado() {
     paymentError,
     setPartialPaymentText,
     registerClient,
+    addDebtToClient,
     applyPaymentToClient,
   } = useFiadoBook();
 
@@ -40,6 +41,7 @@ function Fiado() {
 
       <PendingBalancesCard
         clients={clients}
+        onAddDebt={addDebtToClient}
         onApplyPayment={applyPaymentToClient}
       />
     </main>

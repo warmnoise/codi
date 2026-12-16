@@ -56,6 +56,15 @@ export function useCalculatorAmount() {
     setRawAmount(INITIAL_AMOUNT);
   }
 
+  function setAmount(amount: number) {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    clearLimitTimer();
+    setIsLimitReached(false);
+    const next = String(Math.round(amount * 100) / 100);
+    rawAmountRef.current = next;
+    setRawAmount(next);
+  }
+
   const numericAmount = parseAmount(rawAmount);
 
   return {
@@ -65,5 +74,6 @@ export function useCalculatorAmount() {
     isLimitReached,
     pressKey,
     clearAll,
+    setAmount,
   };
 }

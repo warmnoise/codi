@@ -23,13 +23,34 @@ import {
   sanitizePhoneInput,
 } from "../utils/fiadoValidation";
 
+const FIADO_STORAGE_KEY = "pinocchio_fiado_clients";
+
+function readStoredClients(): FiadoClient[] {
+  try {
+    const raw = window.localStorage.getItem(FIADO_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as FiadoClient[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function useFiadoBook() {
   const { token, storeId, claims } = useAuth();
-  const { ensureOpenCashSession } = useCashMovements();
+  const { ensureOpenCashSession, registerDirectSale } = useCashMovements();
   const isOwner = claims?.role === "OWNER";
-  const [clients, setClients] = useState<FiadoClient[]>([]);
+  const [clients, setClients] = useState<FiadoClient[]>(() => readStoredClients());
   const [partialPaymentText, setPartialPaymentText] = useState("");
   const [paymentError, setPaymentError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FIADO_STORAGE_KEY, JSON.stringify(clients));
+    } catch {
+      // Sin acceso a almacenamiento local
+    }
+  }, [clients]);
 
   // Hidrata clientes y cuentas por cobrar abiertas desde /restore cuando inicia sesión OWNER
   useEffect(() => {
@@ -230,10 +251,40 @@ export function useFiadoBook() {
       }),
     );
 
+    registerDirectSale({ amount: appliedAmount, method: "EFECTIVO" });
+
     if (hasPartialValue) {
       setPartialPaymentText("");
     }
 
+    return { ok: true };
+  }
+
+  function addDebtToClient(clientId: string): ActionResult {
+    const client = clients.find((c) => c.id === clientId);
+    if (!client) {
+      return { ok: false, errorMessage: "Cliente no encontrado." };
+    }
+
+    const parsedAmount = parsePositiveAmount(partialPaymentText);
+    if (parsedAmount === null) {
+      const message = "Ingresa arriba el monto MXN a fiar.";
+      setPaymentError(message);
+      return { ok: false, errorMessage: message };
+    }
+
+    const nextBalance = Math.round((client.balance + parsedAmount) * 100) / 100;
+    if (nextBalance > client.creditLimit) {
+      const message = `Excede el límite de crédito ($${client.creditLimit.toFixed(2)} MXN).`;
+      setPaymentError(message);
+      return { ok: false, errorMessage: message };
+    }
+
+    setPaymentError(null);
+    setClients((current) =>
+      current.map((c) => (c.id === clientId ? { ...c, balance: nextBalance } : c)),
+    );
+    setPartialPaymentText("");
     return { ok: true };
   }
 
@@ -246,6 +297,7 @@ export function useFiadoBook() {
       if (paymentError) setPaymentError(null);
     },
     registerClient,
+    addDebtToClient,
     applyPaymentToClient,
   };
 }

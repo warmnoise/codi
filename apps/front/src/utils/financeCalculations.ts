@@ -53,12 +53,13 @@ export function parseMovementAmount(rawValue: string): number | null {
 export function calculateFinancialSummary(
   movements: readonly CashMovement[],
 ): FinancialSummary {
-  const netSales = 0;
-  const effectiveCollections = 0;
+  let netSales = 0;
+  let effectiveCollections = 0;
   const accountsReceivable = 0;
   const costOfGoodsSold = 0;
 
   let openingFloat = 0;
+  let cashSales = 0;
   let untrackedIncome = 0;
   let operatingExpenses = 0;
 
@@ -66,7 +67,19 @@ export function calculateFinancialSummary(
     if (movement.type === "opening") {
       openingFloat += movement.amount;
     } else if (movement.type === "income") {
-      untrackedIncome += movement.amount;
+      if (
+        movement.code === "CASH_SALE" ||
+        movement.code === "CARD_SALE" ||
+        movement.code === "CODI_SALE"
+      ) {
+        netSales += movement.amount;
+        effectiveCollections += movement.amount;
+        if (movement.code === "CASH_SALE") {
+          cashSales += movement.amount;
+        }
+      } else {
+        untrackedIncome += movement.amount;
+      }
     } else if (movement.type === "expense") {
       operatingExpenses += movement.amount;
     }
@@ -75,7 +88,7 @@ export function calculateFinancialSummary(
   const estimatedOperatingProfit =
     netSales - costOfGoodsSold + untrackedIncome - operatingExpenses;
   const expectedCashInDrawer =
-    openingFloat + effectiveCollections + untrackedIncome - operatingExpenses;
+    openingFloat + cashSales + untrackedIncome - operatingExpenses;
 
   return {
     netSales,

@@ -15,7 +15,7 @@ function PartialPaymentCard({
         htmlFor="partial-payment-amount"
         className="font-mono text-[10px] font-bold leading-tight"
       >
-        Abono parcial opcional (dejar vacío para liquidar saldo total)
+        Monto MXN para + Fiar o Abonar (vacío = liquidar saldo)
       </label>
 
       <input
@@ -24,7 +24,7 @@ function PartialPaymentCard({
         inputMode="decimal"
         value={value}
         onChange={(event) => onChange(event.target.value)}
-        placeholder="Monto abono parcial MXN (opcional)"
+        placeholder="Monto MXN (ej. 50.00)"
         className="w-full px-3 py-2 bg-white neo-border-sm font-mono text-xs font-bold placeholder:font-normal placeholder:text-black/45 focus:outline-none"
       />
 

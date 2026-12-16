@@ -89,13 +89,47 @@ function findOpenCashSessionId(
   return null;
 }
 
+const MOVEMENTS_STORAGE_KEY = "pinocchio_movements";
+const SALES_STORAGE_KEY = "pinocchio_sales";
+
+function readStoredArray<T>(key: string, fallback: readonly T[]): T[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [...fallback];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as T[]) : [...fallback];
+  } catch {
+    return [...fallback];
+  }
+}
+
 export function CashMovementsProvider({ children }: { children: ReactNode }) {
   const { token, storeId, claims } = useAuth();
   const isOwner = claims?.role === "OWNER";
-  const [movements, setMovements] = useState<CashMovement[]>([...INITIAL_MOVEMENTS]);
-  const [sales, setSales] = useState<SaleRecord[]>([]);
+  const [movements, setMovements] = useState<CashMovement[]>(() =>
+    readStoredArray<CashMovement>(MOVEMENTS_STORAGE_KEY, INITIAL_MOVEMENTS),
+  );
+  const [sales, setSales] = useState<SaleRecord[]>(() =>
+    readStoredArray<SaleRecord>(SALES_STORAGE_KEY, []),
+  );
   const [activeCashSessionId, setActiveCashSessionId] = useState<string | null>(null);
   const cashSessionIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(MOVEMENTS_STORAGE_KEY, JSON.stringify(movements));
+    } catch {
+      // Sin acceso a almacenamiento local
+    }
+  }, [movements]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(SALES_STORAGE_KEY, JSON.stringify(sales));
+    } catch {
+      // Sin acceso a almacenamiento local
+    }
+  }, [sales]);
 
   // Si hay sesión OWNER, hidrata movimientos, ventas y sesión de caja abierta desde /restore
   useEffect(() => {

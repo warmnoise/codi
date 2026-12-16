@@ -4,11 +4,13 @@ import { formatMXN } from "../utils/fiadoValidation";
 
 interface PendingBalancesCardProps {
   clients: readonly FiadoClient[];
+  onAddDebt: (clientId: string) => unknown;
   onApplyPayment: (clientId: string) => Promise<unknown>;
 }
 
 function PendingBalancesCard({
   clients,
+  onAddDebt,
   onApplyPayment,
 }: PendingBalancesCardProps) {
   return (
@@ -35,7 +37,7 @@ function PendingBalancesCard({
                 </span>
               </div>
 
-              <div className="shrink-0 flex items-center gap-2">
+              <div className="shrink-0 flex items-center gap-1.5">
                 <span
                   className={`px-1.5 py-0.5 neo-border-sm font-mono text-[10px] font-bold tabular-nums ${
                     client.balance > 0 ? "bg-pink-neo" : "bg-lilac-light"
@@ -43,6 +45,13 @@ function PendingBalancesCard({
                 >
                   {formatMXN(client.balance)}
                 </span>
+
+                <NeoButton
+                  onClick={() => onAddDebt(client.id)}
+                  className="px-2 py-1 bg-blue-neo font-mono text-[10px] font-bold uppercase"
+                >
+                  + Fiar
+                </NeoButton>
 
                 {client.balance > 0 && (
                   <NeoButton

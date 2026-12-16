@@ -10,6 +10,8 @@ import { APP_ROUTES, type PaymentRouteState } from "../../routes/routes";
 import { generateIdempotencyKey, pesosToCents } from "../../services/apiConfig";
 import { getApiErrorMessage } from "../../services/httpClient";
 import { createPaymentLink } from "../../services/paymentsApi";
+import { STOCK_PRODUCTS_STORAGE_KEY } from "../stock/hooks/useStockManager";
+import type { StockProduct } from "../stock/utils/stockTypes";
 import AmountDisplay from "./components/AmountDisplay";
 import { BarcodeScannerModal } from "./components/BarcodeScannerModal";
 import NumberButton from "./components/NumberButton";
@@ -32,7 +34,7 @@ function Calculator() {
   const navigate = useNavigate();
   const { token, storeId } = useAuth();
   const { registerDirectSale } = useCashMovements();
-  const { displayAmount, numericAmount, canCharge, isLimitReached, pressKey, clearAll } =
+  const { displayAmount, numericAmount, canCharge, isLimitReached, pressKey, clearAll, setAmount } =
     useCalculatorAmount();
   const [isCreatingLink, setIsCreatingLink] = useState(false);
   const [isOthersOpen, setIsOthersOpen] = useState(false);
@@ -242,10 +244,33 @@ function Calculator() {
         onClose={() => setIsScannerOpen(false)}
         onBarcodeDetected={(barcode) => {
           setIsScannerOpen(false);
-          setLinkFeedback({
-            kind: "info",
-            text: `Código escaneado: ${barcode}`,
-          });
+          let matched: StockProduct | undefined;
+          try {
+            const raw = window.localStorage.getItem(STOCK_PRODUCTS_STORAGE_KEY);
+            if (raw) {
+              const list = JSON.parse(raw) as StockProduct[];
+              matched = list.find(
+                (item) => item.barcode === barcode || item.sku === barcode,
+              );
+            }
+          } catch {
+            // Sin acceso a almacenamiento local
+          }
+
+          if (matched && matched.salePrice && matched.salePrice > 0) {
+            setAmount(matched.salePrice);
+            setLinkFeedback({
+              kind: "info",
+              text: `${matched.name} ($${matched.salePrice.toFixed(2)}) · ${barcode}`,
+            });
+          } else {
+            setLinkFeedback({
+              kind: "info",
+              text: matched
+                ? `Producto sin precio: ${matched.name} (${barcode})`
+                : `Código escaneado: ${barcode}`,
+            });
+          }
         }}
       />
     </main>

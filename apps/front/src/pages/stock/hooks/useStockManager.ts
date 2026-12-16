@@ -25,11 +25,45 @@ import {
   sanitizeOptionalPhone,
 } from "../utils/stockValidation";
 
+export const STOCK_PRODUCTS_STORAGE_KEY = "pinocchio_stock_products";
+export const STOCK_SUPPLIERS_STORAGE_KEY = "pinocchio_stock_suppliers";
+
+function readStoredList<T>(key: string): T[] {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export function useStockManager() {
   const { token, storeId, claims } = useAuth();
   const isOwner = claims?.role === "OWNER";
-  const [products, setProducts] = useState<StockProduct[]>([]);
-  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [products, setProducts] = useState<StockProduct[]>(() =>
+    readStoredList<StockProduct>(STOCK_PRODUCTS_STORAGE_KEY),
+  );
+  const [suppliers, setSuppliers] = useState<Supplier[]>(() =>
+    readStoredList<Supplier>(STOCK_SUPPLIERS_STORAGE_KEY),
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STOCK_PRODUCTS_STORAGE_KEY, JSON.stringify(products));
+    } catch {
+      // Sin acceso a almacenamiento local
+    }
+  }, [products]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(STOCK_SUPPLIERS_STORAGE_KEY, JSON.stringify(suppliers));
+    } catch {
+      // Sin acceso a almacenamiento local
+    }
+  }, [suppliers]);
 
   // Hidrata productos y proveedores existentes desde /restore cuando inicia sesión OWNER
   useEffect(() => {

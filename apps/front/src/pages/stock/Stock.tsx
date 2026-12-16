@@ -29,6 +29,29 @@ function Stock() {
 
       <ManualProductCard onSaveProduct={addProduct} />
 
+      {products.length > 0 && (
+        <section className="bg-white neo-border p-3 flex flex-col gap-2">
+          <h2 className="font-mono text-[10px] font-bold uppercase tracking-wide text-black/70">
+            Productos registrados ({products.length})
+          </h2>
+          <ul className="divide-y-2 divide-dashed divide-lilac-light">
+            {products.map((p) => (
+              <li key={p.id} className="py-1.5 flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0">
+                  <p className="font-bold truncate">{p.name}</p>
+                  <p className="font-mono text-[10px] text-black/65 truncate">
+                    {p.barcode ?? p.sku ?? "Sin código"}
+                  </p>
+                </div>
+                <span className="shrink-0 bg-yellow-neo neo-border-sm px-2 py-0.5 font-mono text-[10px] font-bold tabular-nums">
+                  {p.salePrice !== null ? `$${p.salePrice.toFixed(2)}` : "S/P"}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       <RegisterSupplierCard onSaveSupplier={addSupplier} />
     </main>
   );
