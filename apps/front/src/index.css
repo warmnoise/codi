@@ -1,0 +1,71 @@
+@import url('https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@300..700&family=Space+Mono:ital,wght@0,400;0,700;1,400;1,700&display=swap');
+@import "tailwindcss";
+
+
+body {
+    font-family: "Space Grotesk";
+    touch-action: manipulation;
+}
+
+button {
+    -webkit-tap-highlight-color: transparent;
+}
+
+@theme {
+    /* Tipografía */
+    --font-sans: "Space Grotesk", sans-serif;
+    --font-mono: "Space Mono", monospace;
+
+    /* Superficie */
+    --color-surface: #F0EFF7;
+    --color-white: #FFFFFF;
+
+    /* Contenido */
+    --color-black: #000000;
+    --color-black-soft: #1B1B1B;
+
+    /* Acento */
+    --color-lilac: #B7A5D8;
+    --color-lilac-light: #DCD3EC;
+    --color-lilac-dark: #664794;
+    --color-blue-neo: #94B9D9;
+    --color-yellow-neo: #F2D88C;
+
+    /* Estado */
+    --color-pink-neo: #E6B2CD;
+
+    --shadow-brutalism: 3px 3px 0 0 #000;
+    --shadow-brutalism-sm: 2px 2px 0 0 #000;
+
+    --animate-shake: shake 0.35s ease-in-out;
+    --animate-progress-slide: progress-slide 1.6s ease-in-out infinite;
+}
+
+@keyframes shake {
+    0%, 100% {
+        transform: translateX(0);
+    }
+    20%, 60% {
+        transform: translateX(-4px);
+    }
+    40%, 80% {
+        transform: translateX(4px);
+    }
+}
+
+@keyframes progress-slide {
+    0% {
+        transform: translateX(-100%);
+    }
+    100% {
+        transform: translateX(350%);
+    }
+}
+
+@utility neo-border {
+    @apply border-3 border-black shadow-brutalism;
+}
+
+@utility neo-border-sm {
+    @apply border-2 border-black shadow-brutalism-sm;
+}
