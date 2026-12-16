@@ -3,7 +3,9 @@ import { useAuth } from "../../../context/authContext";
 import { generateIdempotencyKey, pesosToCents } from "../../../services/apiConfig";
 import { getApiErrorMessage } from "../../../services/httpClient";
 import {
+  IS_DIRECT_PEY_QR_ENABLED,
   createCodiQrPayment,
+  createDirectPeyCodiQr,
   getPaymentIntentStatus,
   type PaymentIntentLookupResponse,
 } from "../../../services/paymentsApi";
@@ -76,28 +78,41 @@ export function usePaymentQR({
   const [fallbackKey] = useState(() => generateIdempotencyKey("qr"));
   const effectiveIdempotencyKey = idempotencyKey ?? fallbackKey;
 
-  const canRequestQr =
-    !isRestoringSession && Boolean(token && storeId) && amount > 0;
-  const requestKey = `${storeId ?? ""}:${amount}:${concept}:${effectiveIdempotencyKey}`;
+  const useDirectPey = IS_DIRECT_PEY_QR_ENABLED && !(token && storeId);
+  const canRequestQr = useDirectPey
+    ? amount > 0
+    : !isRestoringSession && Boolean(token && storeId) && amount > 0;
+  const requestKey = `${useDirectPey ? "direct" : storeId ?? ""}:${amount}:${concept}:${effectiveIdempotencyKey}`;
 
   const [requestState, setRequestState] = useState<PaymentRequestState | null>(null);
 
-  // 1. Solicitar la creación del QR CoDi idempotente al backend
+  // 1. Solicitar la creación del QR CoDi (directo a pey.mx o vía backend)
   useEffect(() => {
-    if (!canRequestQr || !token || !storeId) return;
+    if (!canRequestQr) return;
+    if (!useDirectPey && (!token || !storeId)) return;
 
     const controller = new AbortController();
 
-    createCodiQrPayment(
-      token,
-      {
-        storeId,
-        amountCents: pesosToCents(amount),
-        concept,
-        idempotencyKey: effectiveIdempotencyKey,
-      },
-      controller.signal,
-    )
+    const qrPromise = useDirectPey
+      ? createDirectPeyCodiQr(
+          {
+            amountCents: pesosToCents(amount),
+            concept,
+          },
+          controller.signal,
+        )
+      : createCodiQrPayment(
+          token!,
+          {
+            storeId: storeId!,
+            amountCents: pesosToCents(amount),
+            concept,
+            idempotencyKey: effectiveIdempotencyKey,
+          },
+          controller.signal,
+        );
+
+    qrPromise
       .then((response) => {
         const rawQr = response.qrString ?? response.qrPayload;
         if (!rawQr) {
@@ -149,7 +164,7 @@ export function usePaymentQR({
       });
 
     return () => controller.abort();
-  }, [amount, canRequestQr, concept, effectiveIdempotencyKey, requestKey, storeId, token]);
+  }, [amount, canRequestQr, concept, effectiveIdempotencyKey, requestKey, storeId, token, useDirectPey]);
 
   const activeState =
     requestState?.requestKey === requestKey ? requestState : null;
@@ -197,8 +212,8 @@ export function usePaymentQR({
     };
   }, [activeIntentId, activeOutcome, requestKey, token]);
 
-  const requiresAuth = !isRestoringSession && (!token || !storeId);
-  const isLoading = isRestoringSession || (canRequestQr && activeState === null);
+  const requiresAuth = !useDirectPey && !isRestoringSession && (!token || !storeId);
+  const isLoading = (!useDirectPey && isRestoringSession) || (canRequestQr && activeState === null);
 
   let errorMessage = activeState?.errorMessage ?? null;
   if (requiresAuth) {

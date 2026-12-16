@@ -116,7 +116,7 @@ export default function App() {
             />
             <Route
               path="*"
-              element={<Navigate to={APP_ROUTES.cashAndFinances} replace />}
+              element={<Navigate to={APP_ROUTES.calculator} replace />}
             />
           </Routes>
         </div>
