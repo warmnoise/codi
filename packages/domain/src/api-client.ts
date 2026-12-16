@@ -1,12 +1,14 @@
+import type { Cents } from './money.ts';
 import type {
-  Cents,
   OutboxEvent,
   PaymentEventStatus,
   PaymentIntentStatus,
+} from './entities.ts';
+import type {
   StoreRestoreSnapshot,
   SyncTransport,
   SyncTransportResult,
-} from '../../../../packages/domain/src/mobile.ts';
+} from './outbox-sync.ts';
 
 export class ApiClientError extends Error {
   readonly status: number;

@@ -1,21 +1,18 @@
+import { LocalAuthService } from './local-auth.ts';
+import { OutboxSyncWorker } from './outbox-sync.ts';
 import {
-  LocalAuthService,
-  OutboxSyncWorker,
   StoreEngine,
-  portableCryptoProvider,
-  type Cents,
   type CreateSaleItemInput,
   type CreateSalePaymentLegInput,
-  type FinancialSummary,
-  type QtyMilli,
-  type Sale,
-  type SqliteExecutor,
-  type SyncState,
-} from '../../../../packages/domain/src/mobile.ts';
+} from './store-engine.ts';
+import { portableCryptoProvider } from './crypto-provider.ts';
+import type { Cents, QtyMilli } from './money.ts';
+import type { FinancialSummary, Sale, SyncState } from './entities.ts';
+import type { SqliteExecutor } from './sqlite-types.ts';
 import type {
   MerchantApiClient,
   PeyPaymentIntentStatusDto,
-} from '../services/apiClient.ts';
+} from './api-client.ts';
 
 export interface MobileSnapshot {
   storeId: string;
@@ -78,8 +75,10 @@ export interface MobileSnapshot {
   }>;
 }
 
+export type MerchantSnapshot = MobileSnapshot;
+
 /**
- * Single source of truth for the React Native app:
+ * Single source of truth for client apps:
  * Every mutation executes atomically in local SQLite via `StoreEngine`, enqueues into `outbox_events`,
  * syncs idempotently via `OutboxSyncWorker`, and recovers external `pey` confirmations via cursor.
  */

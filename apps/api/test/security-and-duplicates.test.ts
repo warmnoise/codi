@@ -16,8 +16,8 @@ import {
 } from '../../../packages/domain/src/index.ts';
 import { createApiServer } from '../src/server.ts';
 import type { PeyClient } from '../src/pey-client.ts';
-import { MerchantApiClient } from '../../mobile/src/services/apiClient.ts';
-import { MerchantController } from '../../mobile/src/controller/merchantController.ts';
+import { MerchantApiClient } from '../../../packages/domain/src/api-client.ts';
+import { MerchantController } from '../../../packages/domain/src/merchant-controller.ts';
 
 const WH_SECRET = `whsec_${Buffer.from('sec-audit-webhook-secret-32bytes').toString('base64')}`;
 const AUTH_SECRET = 'sec-audit-auth-token-secret-min-32-bytes-ok!';

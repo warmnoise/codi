@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
 import { NodeSqliteExecutor } from '../../../packages/domain/src/index.ts';
 import { createApiServer } from '../src/server.ts';
-import { ApiClientError, MerchantApiClient } from '../../mobile/src/services/apiClient.ts';
+import { ApiClientError, MerchantApiClient } from '../../../packages/domain/src/api-client.ts';
 
 const WH_SECRET = `whsec_${Buffer.from('auth-user-mgmt-secret-32-bytes!').toString('base64')}`;
 const AUTH_SECRET = 'auth-user-management-audit-secret-32-chars!!';

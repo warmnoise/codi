@@ -10,3 +10,5 @@ export * from './store-engine.ts';
 export * from './local-auth.ts';
 export * from './pey-webhooks.ts';
 export * from './outbox-sync.ts';
+export * from './api-client.ts';
+export * from './merchant-controller.ts';

@@ -17,8 +17,8 @@ import {
   type PeyClient,
 } from '../src/pey-client.ts';
 import { createApiServer } from '../src/server.ts';
-import { MerchantApiClient } from '../../mobile/src/services/apiClient.ts';
-import { MerchantController } from '../../mobile/src/controller/merchantController.ts';
+import { MerchantApiClient } from '../../../packages/domain/src/api-client.ts';
+import { MerchantController } from '../../../packages/domain/src/merchant-controller.ts';
 
 const TEST_WHSEC = 'whsec_dGVzdF9wZXlfY29kaV9yZWFsX3NlY3JldF8yMDI2';
 const TEST_AUTH_SECRET = 'test_auth_token_secret_for_pey_codi_real_integration_suite_64bytes';
