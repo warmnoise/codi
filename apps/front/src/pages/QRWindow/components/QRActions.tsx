@@ -4,6 +4,7 @@ import downloadIcon from "../../../icons/download.svg";
 import shareIcon from "../../../icons/share.svg";
 
 interface QRActionsProps {
+  onConfirmPaid?: () => void;
   onShare: () => void;
   onSave: () => void;
   onCopyRef: () => void;
@@ -12,6 +13,7 @@ interface QRActionsProps {
 }
 
 function QRActions({
+  onConfirmPaid,
   onShare,
   onSave,
   onCopyRef,
@@ -19,7 +21,17 @@ function QRActions({
   canExportQR,
 }: QRActionsProps) {
   return (
-    <div className="shrink-0 px-5 pt-2 pb-4 flex flex-col gap-2.5">
+    <div className="shrink-0 px-5 pt-2 pb-4 flex flex-col gap-2">
+      {onConfirmPaid && (
+        <NeoButton
+          onClick={onConfirmPaid}
+          disabled={!canExportQR}
+          className="w-full py-2.5 px-4 flex items-center justify-center gap-2 bg-yellow-neo font-mono text-xs font-bold tracking-wide uppercase"
+        >
+          CONFIRMAR PAGO RECIBIDO
+        </NeoButton>
+      )}
+
       <NeoButton
         onClick={onShare}
         disabled={!canExportQR}

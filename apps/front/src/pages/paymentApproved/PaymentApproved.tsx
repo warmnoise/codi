@@ -12,6 +12,7 @@ interface PaymentApprovedProps {
   amount?: number;
   concept?: string;
   transactionId?: string;
+  paymentIntentId?: string;
   taxesLabel?: string;
 }
 
@@ -19,6 +20,7 @@ function PaymentApproved({
   amount = 200,
   concept = "PAGO GANSITOS",
   transactionId = "69676769",
+  paymentIntentId,
   taxesLabel = "IVA INCLUIDO (16%)",
 }: PaymentApprovedProps) {
   const navigate = useNavigate();
@@ -28,10 +30,18 @@ function PaymentApproved({
     taxesLabel,
   });
 
+  const verifiedAt = new Date().toLocaleTimeString("es-MX", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+
   const operationItems: OperationDetailItem[] = [
     { label: "CONCEPTO", value: concept },
+    { label: "REF. BANCO (CoDi)", value: transactionId },
+    ...(paymentIntentId ? [{ label: "ID CODI / PEY", value: paymentIntentId }] : []),
+    { label: "VERIFICADO", value: verifiedAt },
     { label: "IMPUESTOS", value: taxesLabel },
-    { label: "TRANSACCIÓN", value: transactionId },
   ];
 
   function handleNewCharge() {

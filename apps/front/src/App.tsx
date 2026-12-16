@@ -69,6 +69,7 @@ function PaymentApprovedRoute() {
       amount={state?.amount}
       concept={state?.concept}
       transactionId={state?.transactionId}
+      paymentIntentId={state?.paymentIntentId}
     />
   );
 }

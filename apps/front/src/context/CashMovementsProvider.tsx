@@ -256,7 +256,7 @@ export function CashMovementsProvider({ children }: { children: ReactNode }) {
 
   function registerDirectSale(input: {
     amount: number;
-    method: "EFECTIVO" | "TARJETA";
+    method: "EFECTIVO" | "TARJETA" | "CODI";
   }) {
     if (!Number.isFinite(input.amount) || input.amount <= 0) return;
 
@@ -271,14 +271,24 @@ export function CashMovementsProvider({ children }: { children: ReactNode }) {
       createdAt: nowIso,
     };
 
+    const code =
+      input.method === "EFECTIVO"
+        ? "CASH_SALE"
+        : input.method === "TARJETA"
+          ? "CARD_SALE"
+          : "CODI_SALE";
+    const reason =
+      input.method === "EFECTIVO"
+        ? "Cobro en efectivo"
+        : input.method === "TARJETA"
+          ? "Cobro con tarjeta"
+          : "Cobro digital CoDi";
+
     const newMovement: CashMovement = {
       id: movementId,
-      code: input.method === "EFECTIVO" ? "CASH_SALE" : "CARD_SALE",
+      code,
       type: "income",
-      reason:
-        input.method === "EFECTIVO"
-          ? "Cobro en efectivo"
-          : "Cobro con tarjeta",
+      reason,
       amount: input.amount,
     };
 

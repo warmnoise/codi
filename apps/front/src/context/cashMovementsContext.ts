@@ -18,7 +18,7 @@ export interface CashMovementsContextValue {
   ) => Promise<RegisterMovementResult>;
   registerDirectSale: (input: {
     amount: number;
-    method: "EFECTIVO" | "TARJETA";
+    method: "EFECTIVO" | "TARJETA" | "CODI";
   }) => void;
   exportMonthlyCsv: () => void;
 }

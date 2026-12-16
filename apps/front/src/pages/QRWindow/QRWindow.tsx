@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { useNavigate } from "react-router";
 import OperationDetails from "../../components/OperationDetails";
 import TotalToPay from "../../components/TotalToPay";
+import { useCashMovements } from "../../context/cashMovementsContext";
 import { APP_ROUTES, type PaymentRouteState } from "../../routes/routes";
 import type { OperationDetailItem } from "../../utils/paymentTypes";
 import QRActions from "./components/QRActions";
@@ -25,6 +26,7 @@ function QRWindow({
   taxesLabel = "IVA INCLUIDO (16%)",
 }: QRWindowProps) {
   const navigate = useNavigate();
+  const { registerDirectSale } = useCashMovements();
   const {
     qrImageUrl,
     paymentIntentId,
@@ -65,10 +67,23 @@ function QRWindow({
     qrImageUrl,
   });
 
+  function handleConfirmPaid() {
+    registerDirectSale({ amount, method: "CODI" });
+    navigate(APP_ROUTES.paymentApproved, {
+      state: {
+        amount,
+        concept,
+        transactionId: activeTransactionId,
+        paymentIntentId: paymentIntentId ?? undefined,
+      },
+      replace: true,
+    });
+  }
+
   const operationItems: OperationDetailItem[] = [
     { label: "CONCEPTO", value: concept },
-    { label: "IMPUESTOS", value: taxesLabel },
-    { label: "TRANSACCIÓN", value: activeTransactionId },
+    { label: "REF. BANCO", value: activeTransactionId },
+    ...(paymentIntentId ? [{ label: "ID CODI / PEY", value: paymentIntentId }] : []),
   ];
 
   return (
@@ -85,6 +100,7 @@ function QRWindow({
       />
 
       <QRActions
+        onConfirmPaid={handleConfirmPaid}
         onShare={sharePayment}
         onSave={saveQR}
         onCopyRef={copyReference}
