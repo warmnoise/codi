@@ -254,6 +254,38 @@ export function CashMovementsProvider({ children }: { children: ReactNode }) {
     return { ok: true, synced };
   }
 
+  function registerDirectSale(input: {
+    amount: number;
+    method: "EFECTIVO" | "TARJETA";
+  }) {
+    if (!Number.isFinite(input.amount) || input.amount <= 0) return;
+
+    const saleId = generateIdempotencyKey("sale");
+    const movementId = generateIdempotencyKey("cm");
+    const nowIso = new Date().toISOString();
+
+    const newSale: SaleRecord = {
+      id: saleId,
+      total: input.amount,
+      status: `PAGADO (${input.method})`,
+      createdAt: nowIso,
+    };
+
+    const newMovement: CashMovement = {
+      id: movementId,
+      code: input.method === "EFECTIVO" ? "CASH_SALE" : "CARD_SALE",
+      type: "income",
+      reason:
+        input.method === "EFECTIVO"
+          ? "Cobro en efectivo"
+          : "Cobro con tarjeta",
+      amount: input.amount,
+    };
+
+    setSales((current) => [newSale, ...current]);
+    setMovements((current) => [newMovement, ...current]);
+  }
+
   function exportMonthlyCsv() {
     const csvContent = buildMonthlyFinancesCsv(summary, movements);
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
@@ -276,6 +308,7 @@ export function CashMovementsProvider({ children }: { children: ReactNode }) {
         activeCashSessionId,
         ensureOpenCashSession,
         registerExtraordinaryMovement,
+        registerDirectSale,
         exportMonthlyCsv,
       }}
     >

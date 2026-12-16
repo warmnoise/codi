@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import NeoButton from "../../components/NeoButton";
 import { useAuth } from "../../context/authContext";
+import { useCashMovements } from "../../context/cashMovementsContext";
 import dotsIcon from "../../icons/dots.svg";
 import linkIcon from "../../icons/link.svg";
 import qrIcon from "../../icons/QR.svg";
@@ -10,6 +11,7 @@ import { generateIdempotencyKey, pesosToCents } from "../../services/apiConfig";
 import { getApiErrorMessage } from "../../services/httpClient";
 import { createPaymentLink } from "../../services/paymentsApi";
 import AmountDisplay from "./components/AmountDisplay";
+import { BarcodeScannerModal } from "./components/BarcodeScannerModal";
 import NumberButton from "./components/NumberButton";
 import { useCalculatorAmount } from "./hooks/useCalculatorAmount";
 import type { CalculatorKey } from "./utils/amount";
@@ -29,13 +31,32 @@ const KEY_ARIA_LABELS: Partial<Record<CalculatorKey, string>> = {
 function Calculator() {
   const navigate = useNavigate();
   const { token, storeId } = useAuth();
+  const { registerDirectSale } = useCashMovements();
   const { displayAmount, numericAmount, canCharge, isLimitReached, pressKey, clearAll } =
     useCalculatorAmount();
   const [isCreatingLink, setIsCreatingLink] = useState(false);
+  const [isOthersOpen, setIsOthersOpen] = useState(false);
+  const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [linkFeedback, setLinkFeedback] = useState<{
     kind: "info" | "error";
     text: string;
   } | null>(null);
+
+  function handleDirectMethod(method: "EFECTIVO" | "TARJETA") {
+    if (!canCharge) {
+      setIsOthersOpen(false);
+      setLinkFeedback({
+        kind: "error",
+        text: `Ingresa un monto mayor a $0 para cobrar en ${method.toLowerCase()}.`,
+      });
+      return;
+    }
+
+    registerDirectSale({ amount: numericAmount, method });
+    clearAll();
+    setIsOthersOpen(false);
+    navigate(APP_ROUTES.history);
+  }
 
   function handleChargeWithQR() {
     if (!canCharge) return;
@@ -152,11 +173,81 @@ function Calculator() {
           {isCreatingLink ? "GENERANDO..." : "COBRAR CON LINK"}
         </NeoButton>
 
-        <NeoButton className="col-span-2 px-3 py-2 flex flex-col items-center justify-center gap-1 text-center text-xs bg-blue-neo">
+        <NeoButton
+          onClick={() => setIsOthersOpen(true)}
+          className="col-span-2 px-3 py-2 flex flex-col items-center justify-center gap-1 text-center text-xs bg-blue-neo"
+        >
           <img src={dotsIcon} alt="" aria-hidden="true" className="size-6 object-contain" />
           OTROS
         </NeoButton>
       </div>
+
+      {isOthersOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Otras opciones de cobro"
+          className="fixed inset-0 z-40 bg-black/70 flex items-end sm:items-center justify-center p-4"
+        >
+          <div className="w-full max-w-sm bg-white neo-border p-4 flex flex-col gap-3 text-black">
+            <div className="flex items-center justify-between">
+              <h2 className="text-base font-bold uppercase tracking-tight">
+                Otros métodos
+              </h2>
+              <button
+                type="button"
+                onClick={() => setIsOthersOpen(false)}
+                className="bg-pink-neo neo-border-sm px-2.5 py-1 font-mono text-xs font-bold"
+              >
+                CERRAR
+              </button>
+            </div>
+
+            <NeoButton
+              onClick={() => handleDirectMethod("EFECTIVO")}
+              className="w-full py-3 px-4 text-xs bg-yellow-neo flex items-center justify-between"
+            >
+              <span>PAGO EN EFECTIVO</span>
+              <span className="font-mono">
+                {canCharge ? `$${displayAmount}` : "$0"} → DÍA
+              </span>
+            </NeoButton>
+
+            <NeoButton
+              onClick={() => handleDirectMethod("TARJETA")}
+              className="w-full py-3 px-4 text-xs bg-pink-neo flex items-center justify-between"
+            >
+              <span>PAGO CON TARJETA</span>
+              <span className="font-mono">
+                {canCharge ? `$${displayAmount}` : "$0"} → DÍA
+              </span>
+            </NeoButton>
+
+            <NeoButton
+              onClick={() => {
+                setIsOthersOpen(false);
+                setIsScannerOpen(true);
+              }}
+              className="w-full py-3 px-4 text-xs bg-blue-neo flex items-center justify-between"
+            >
+              <span>ESCANEAR CÓDIGO DE BARRAS</span>
+              <span className="font-mono">CÁMARA</span>
+            </NeoButton>
+          </div>
+        </div>
+      )}
+
+      <BarcodeScannerModal
+        isOpen={isScannerOpen}
+        onClose={() => setIsScannerOpen(false)}
+        onBarcodeDetected={(barcode) => {
+          setIsScannerOpen(false);
+          setLinkFeedback({
+            kind: "info",
+            text: `Código escaneado: ${barcode}`,
+          });
+        }}
+      />
     </main>
   );
 }
