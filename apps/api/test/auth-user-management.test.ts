@@ -213,3 +213,152 @@ test('Auth & User Management E2E: First OWNER register, login, CASHIER RBAC, loc
     db.close();
   }
 });
+
+test('POST /v1/auth/change-password: requires valid session, verifies current password, enforces policy, ignores immutable fields, and revokes old sessions', async () => {
+  const db = new NodeSqliteExecutor(':memory:');
+  db.initSchema();
+  const server = createApiServer({
+    db,
+    peyWebhookSecret: 'whsec_test_change_password_secret_32_bytes',
+    authTokenSecret: 'change-password-auth-secret-32-chars-min!!',
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const baseUrl = `http://127.0.0.1:${port}`;
+
+  try {
+    const anonClient = new MerchantApiClient(baseUrl, null);
+    const reg = await anonClient.registerFirstOwner({
+      storeId: 'str_rot',
+      storeName: 'Tienda Rotacion',
+      ownerName: 'Dueño Rotacion',
+      primaryDeviceId: 'dev_rot_1',
+      email: 'owner.rot@tienda.mx',
+      password: 'InitialStrong#Pass2026!',
+    });
+
+    // 1. Unauthenticated request rejected (401)
+    const unauthRes = await fetch(`${baseUrl}/v1/auth/change-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        currentPassword: 'InitialStrong#Pass2026!',
+        newPassword: 'RotatedStrong#Pass2026!',
+      }),
+    });
+    assert.equal(unauthRes.status, 401);
+
+    // Login twice to verify ALL active sessions are revoked upon rotation
+    const login1 = await anonClient.login('owner.rot@tienda.mx', 'InitialStrong#Pass2026!');
+    const login2 = await anonClient.login('owner.rot@tienda.mx', 'InitialStrong#Pass2026!');
+
+    // 2. Wrong currentPassword rejected (401 INVALID_CURRENT_PASSWORD)
+    const badCurrentRes = await fetch(`${baseUrl}/v1/auth/change-password`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${login1.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        currentPassword: 'WrongCurrent#Pass2026!',
+        newPassword: 'RotatedStrong#Pass2026!',
+      }),
+    });
+    assert.equal(badCurrentRes.status, 401);
+    const badCurrentJson = (await badCurrentRes.json()) as { error: string };
+    assert.equal(badCurrentJson.error, 'INVALID_CURRENT_PASSWORD');
+
+    // 3. Weak newPassword rejected (400 WEAK_PASSWORD)
+    for (const weak of ['short1!', 'nouppercase123!', 'NOLOWERCASE123!', 'NoDigitsHere!!', 'NoSymbols12345']) {
+      const weakRes = await fetch(`${baseUrl}/v1/auth/change-password`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${login1.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          currentPassword: 'InitialStrong#Pass2026!',
+          newPassword: weak,
+        }),
+      });
+      assert.equal(weakRes.status, 400, `Expected 400 for weak password "${weak}"`);
+      const weakJson = (await weakRes.json()) as { error: string };
+      assert.equal(weakJson.error, 'WEAK_PASSWORD');
+    }
+
+    // 4. Reusing currentPassword rejected (400 PASSWORD_REUSE_NOT_ALLOWED)
+    const reuseRes = await fetch(`${baseUrl}/v1/auth/change-password`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${login1.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        currentPassword: 'InitialStrong#Pass2026!',
+        newPassword: 'InitialStrong#Pass2026!',
+      }),
+    });
+    assert.equal(reuseRes.status, 400);
+    const reuseJson = (await reuseRes.json()) as { error: string };
+    assert.equal(reuseJson.error, 'PASSWORD_REUSE_NOT_ALLOWED');
+
+    // 5. Valid change-password succeeds & ignores injected immutable fields (email, userId, role, storeId)
+    const okRes = await fetch(`${baseUrl}/v1/auth/change-password`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${login1.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        currentPassword: 'InitialStrong#Pass2026!',
+        newPassword: 'RotatedStrong#Pass2026!',
+        email: 'hijack@evil.mx',
+        userId: 'usr_hijacked',
+        role: 'CASHIER',
+        storeId: 'str_other',
+      }),
+    });
+    assert.equal(okRes.status, 200);
+    const okJson = (await okRes.json()) as { ok: boolean; sessionsRevoked: boolean };
+    assert.equal(okJson.ok, true);
+    assert.equal(okJson.sessionsRevoked, true);
+
+    // Immutable columns in auth_users must remain untouched
+    const userRow = db.get<{ id: string; store_id: string; email: string; role: string }>(
+      `SELECT id, store_id, email, role FROM auth_users WHERE id = ?`,
+      [reg.userId],
+    );
+    assert.equal(userRow?.id, reg.userId);
+    assert.equal(userRow?.store_id, 'str_rot');
+    assert.equal(userRow?.email, 'owner.rot@tienda.mx');
+    assert.equal(userRow?.role, 'OWNER');
+
+    // All previous sessions (both login1 and login2) are immediately revoked
+    for (const oldToken of [login1.token, login2.token]) {
+      const meRes = await fetch(`${baseUrl}/v1/auth/me`, {
+        headers: { Authorization: `Bearer ${oldToken}` },
+      });
+      assert.equal(meRes.status, 401);
+    }
+
+    // Old password fails, new password succeeds
+    await assert.rejects(
+      () => anonClient.login('owner.rot@tienda.mx', 'InitialStrong#Pass2026!'),
+      (err: unknown) => err instanceof ApiClientError && err.status === 401,
+    );
+    const loginNew = await anonClient.login('owner.rot@tienda.mx', 'RotatedStrong#Pass2026!');
+    assert.equal(loginNew.role, 'OWNER');
+
+    // Audit log records PASSWORD_CHANGED_BY_USER without leaking passwords or hashes
+    const newClient = new MerchantApiClient(baseUrl, loginNew.token);
+    const auditLogs = await newClient.listAdminAuditLogs('str_rot');
+    assert.ok(auditLogs.some((l) => l.action === 'PASSWORD_CHANGED_BY_USER'));
+    assert.doesNotMatch(
+      JSON.stringify(auditLogs),
+      /InitialStrong#Pass2026|RotatedStrong#Pass2026|\$argon2id\$/,
+    );
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    db.close();
+  }
+});

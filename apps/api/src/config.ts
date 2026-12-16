@@ -8,16 +8,27 @@ export interface RuntimeConfig {
   peyApiBaseUrl: string;
   peyApiKey: string;
   peyWebhookSecret: string;
+  peyLivePaymentsEnabled: boolean;
+  isLivePeyEnvironment: boolean;
   authTokenSecret: string;
   allowedOrigins: string[];
   trustProxy: boolean;
 }
 
-const DEFAULT_PEY_BASE_URL: Record<AppEnvironment, string> = {
-  local: 'https://sandbox.api.pey.mx',
-  sandbox: 'https://sandbox.api.pey.mx',
-  production: 'https://api.pey.mx',
-};
+/**
+ * Official documented pey production API URL (`docs.pey.mx`).
+ * Note: pey documentation does NOT currently publish an active sandbox URL ("Coming soon").
+ * Never assume an API key or URL is sandbox without explicit verified documentation.
+ */
+export const OFFICIAL_PEY_PRODUCTION_BASE_URL = 'https://api.pey.mx';
+
+/**
+ * Fail-closed gate for outbound pey payment creation (`POST /codi/qr`, `POST /payment-link/create`).
+ * Returns `false` by default (including when unset, empty, or any value other than exact `'true'`).
+ */
+export function isPeyLivePaymentsEnabled(envMap: NodeJS.ProcessEnv = process.env): boolean {
+  return (envMap.PEY_LIVE_PAYMENTS_ENABLED ?? '').trim() === 'true';
+}
 
 /**
  * Separates local, sandbox and production runtime configuration via environment variables.
@@ -55,10 +66,19 @@ export function loadRuntimeConfig(envMap: NodeJS.ProcessEnv = process.env): Runt
     throw new Error(`PEY_API_KEY is required when APP_ENV=${env}`);
   }
 
-  const peyApiBaseUrl = (envMap.PEY_API_BASE_URL ?? DEFAULT_PEY_BASE_URL[env]).replace(/\/$/, '');
-  if (env === 'production' && !peyApiBaseUrl.startsWith('https://')) {
-    throw new Error('PEY_API_BASE_URL must use HTTPS in production.');
+  // Prefer canonical `PEY_BASE_URL` with backward-compatible fallback to `PEY_API_BASE_URL`
+  const configuredBaseUrl = (envMap.PEY_BASE_URL ?? envMap.PEY_API_BASE_URL ?? OFFICIAL_PEY_PRODUCTION_BASE_URL)
+    .trim()
+    .replace(/\/$/, '');
+  if (!configuredBaseUrl) {
+    throw new Error('PEY_BASE_URL must not be empty.');
   }
+  if (env === 'production' && !configuredBaseUrl.startsWith('https://')) {
+    throw new Error('PEY_BASE_URL must use HTTPS in production.');
+  }
+
+  const isLivePeyEnvironment = configuredBaseUrl.toLowerCase() === OFFICIAL_PEY_PRODUCTION_BASE_URL;
+  const peyLivePaymentsEnabled = isPeyLivePaymentsEnabled(envMap);
 
   const allowedOrigins = (envMap.CORS_ALLOWED_ORIGINS ?? '')
     .split(',')
@@ -70,9 +90,11 @@ export function loadRuntimeConfig(envMap: NodeJS.ProcessEnv = process.env): Runt
     host,
     port,
     dbPath: (envMap.DB_PATH ?? './merchant-os-api.db').trim(),
-    peyApiBaseUrl,
+    peyApiBaseUrl: configuredBaseUrl,
     peyApiKey,
     peyWebhookSecret,
+    peyLivePaymentsEnabled,
+    isLivePeyEnvironment,
     authTokenSecret,
     allowedOrigins,
     trustProxy: envMap.TRUST_PROXY === 'true',

@@ -669,6 +669,68 @@ export class AuthService {
     });
   }
 
+  /**
+   * Authenticated self-service password rotation:
+   * - Verifies currentPassword against the authenticated user's Argon2id hash
+   * - Enforces strong password policy (12–128 chars, upper, lower, digit, symbol)
+   * - Updates ONLY password_hash for claims.userId + claims.storeId (never email/userId/role/storeId)
+   * - Revokes all existing sessions and recovery tokens
+   */
+  changePassword(input: {
+    userId: string;
+    storeId: string;
+    currentPassword: string;
+    newPassword: string;
+    nowIso?: string;
+  }): void {
+    if (typeof input.currentPassword !== 'string' || !input.currentPassword) {
+      throw new AuthSecurityError('CURRENT_PASSWORD_REQUIRED', 'Debes proporcionar la contraseña actual.', 400);
+    }
+    if (typeof input.newPassword !== 'string') {
+      throw new AuthSecurityError('WEAK_PASSWORD', 'La nueva contraseña debe ser texto válido.', 400);
+    }
+
+    const user = this.db.get<{ id: string; email: string; password_hash: string; active: number }>(
+      `SELECT id, email, password_hash, active FROM auth_users WHERE id = ? AND store_id = ?`,
+      [input.userId, input.storeId],
+    );
+    if (!user || user.active !== 1) {
+      throw new AuthSecurityError('USER_NOT_FOUND', 'Usuario autenticado no encontrado o desactivado', 404);
+    }
+
+    const currentValid = verifyPasswordArgon2id(input.currentPassword, user.password_hash);
+    if (!currentValid) {
+      throw new AuthSecurityError('INVALID_CURRENT_PASSWORD', 'La contraseña actual es incorrecta.', 401);
+    }
+    if (input.currentPassword === input.newPassword) {
+      throw new AuthSecurityError(
+        'PASSWORD_REUSE_NOT_ALLOWED',
+        'La nueva contraseña debe ser distinta a la contraseña actual.',
+        400,
+      );
+    }
+
+    const newHash = hashPasswordArgon2id(input.newPassword);
+    const nowIso = input.nowIso ?? new Date().toISOString();
+
+    this.db.transaction(() => {
+      this.db.run(
+        `UPDATE auth_users SET password_hash = ?, failed_attempts = 0, locked_until_sec = NULL WHERE id = ? AND store_id = ?`,
+        [newHash, user.id, input.storeId],
+      );
+      this.db.run(`UPDATE auth_sessions SET revoked = 1 WHERE user_id = ?`, [user.id]);
+      this.db.run(`UPDATE auth_recovery_tokens SET used = 1 WHERE user_id = ?`, [user.id]);
+      this.recordAudit({
+        storeId: input.storeId,
+        actorUserId: user.id,
+        targetUserId: user.id,
+        action: 'PASSWORD_CHANGED_BY_USER',
+        details: { email: user.email, sessionsRevoked: true },
+        nowIso,
+      });
+    });
+  }
+
   listStoreSessions(storeId: string, nowSec?: number): AuthSessionSummary[] {
     const now = nowSec ?? Math.floor(Date.now() / 1000);
     const rows = this.db.all<{

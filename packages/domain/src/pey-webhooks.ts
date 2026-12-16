@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { SqliteExecutor } from './sqlite-executor.ts';
 import { assertPositiveCents, parseMxnStringToCents, type Cents } from './money.ts';
-import type { PaymentIntentStatus, WebhookProcessingStatus } from './entities.ts';
+import type { PaymentEventStatus, PaymentIntentStatus, WebhookProcessingStatus } from './entities.ts';
 import {
   assertPaymentTransition,
   mapDocumentedPeyEventToInternalStatus,
@@ -87,14 +87,33 @@ export function verifyStandardWebhookSignature(params: {
 export interface PeyWebhookPayload {
   type?: string;
   event?: string;
+  // Official flat root-level `docs.pey.mx/docs/webhooks/codi/qr/` fields (`codi.qr.payment_received`)
+  amount?: number | string;
+  apiKeyId?: string;
+  codiQrId?: string;
+  qrId?: string;
+  concept?: string;
+  datePaid?: number;
+  numRef?: string;
+  reference?: string;
+  currency?: string;
+  status?: string;
+  transactionId?: string;
+  metadata?: Record<string, unknown>;
+  // Nested format used by `payment_link.status_updated` and legacy payloads
   data?: {
     paymentLinkId?: string;
+    codiQrId?: string;
     qrId?: string;
+    numRef?: string;
     reference?: string;
     status?: string;
     currency?: string;
     transactionId?: string;
     amount?: number | string;
+    datePaid?: number;
+    concept?: string;
+    metadata?: Record<string, unknown>;
     transactions?: Array<{
       transactionId: string;
       paymentMethod?: string;
@@ -119,8 +138,9 @@ export interface WebhookProcessResult {
   httpStatus: number;
   processingStatus: WebhookProcessingStatus;
   paymentIntentId: string | null;
-  newStatus: PaymentIntentStatus | null;
+  newStatus: PaymentEventStatus | null;
   discrepancyReason: string | null;
+  additionalPayment?: boolean;
 }
 
 /**
@@ -147,7 +167,9 @@ export class PeyWebhookProcessor {
     nowSeconds?: number;
     nowIso?: string;
   }): WebhookProcessResult {
-    const nowIso = params.nowIso ?? new Date().toISOString();
+    const nowIso =
+      params.nowIso ??
+      (params.nowSeconds !== undefined ? new Date(params.nowSeconds * 1000).toISOString() : new Date().toISOString());
     const webhookId = params.headers['webhook-id'] ?? `missing_${makeId('wh')}`;
 
     const verification = verifyStandardWebhookSignature({
@@ -206,11 +228,54 @@ export class PeyWebhookProcessor {
       }
 
       const eventType = parsed.type ?? parsed.event ?? 'UNKNOWN';
-      const data = parsed.data ?? {};
-      const mapping = mapDocumentedPeyEventToInternalStatus(eventType, data.status);
+      const nested = parsed.data ?? {};
+      // Unify flat official `docs.pey.mx` root payload + nested `data` payload
+      const rawStatus = nested.status ?? parsed.status;
+      const rawCurrency = nested.currency ?? parsed.currency;
+      const rawMetadata = (nested.metadata ?? parsed.metadata ?? {}) as Record<string, unknown>;
+      const rawTxId =
+        nested.transactionId ??
+        parsed.transactionId ??
+        (Array.isArray(nested.transactions) && nested.transactions.length > 0
+          ? nested.transactions[nested.transactions.length - 1]!.transactionId
+          : undefined);
+      const cleanTxId = typeof rawTxId === 'string' && rawTxId.trim().length > 0 ? rawTxId.trim() : null;
+
+      // Secondary idempotency guard: deduplicate by provider transactionId even if webhook-id differs!
+      if (cleanTxId) {
+        const dupTx = this.db.get<{ payment_intent_id: string | null }>(
+          `SELECT payment_intent_id FROM payment_webhook_events
+           WHERE provider = 'PEY'
+             AND provider_transaction_id = ?
+             AND signature_verified = 1
+             AND processing_status IN ('PROCESSED', 'DISCREPANCY_FLAGGED')`,
+          [cleanTxId],
+        );
+        if (dupTx) {
+          this.recordEvent(
+            dupTx.payment_intent_id,
+            webhookId,
+            eventType,
+            cleanTxId,
+            params.rawBody,
+            'DUPLICATE_IGNORED',
+            `Duplicate transactionId ${cleanTxId}`,
+            nowIso,
+          );
+          return {
+            httpStatus: 200,
+            processingStatus: 'DUPLICATE_IGNORED',
+            paymentIntentId: dupTx.payment_intent_id,
+            newStatus: null,
+            discrepancyReason: null,
+          };
+        }
+      }
+
+      const mapping = mapDocumentedPeyEventToInternalStatus(eventType, rawStatus);
 
       if (!mapping.mapped) {
-        this.recordEvent(null, webhookId, eventType, data.transactionId ?? null, params.rawBody, 'UNMAPPED_EVENT', mapping.reason, nowIso);
+        this.recordEvent(null, webhookId, eventType, cleanTxId, params.rawBody, 'UNMAPPED_EVENT', mapping.reason, nowIso);
         return {
           httpStatus: 202,
           processingStatus: 'UNMAPPED_EVENT',
@@ -220,15 +285,33 @@ export class PeyWebhookProcessor {
         };
       }
 
-      // Match across ALL present provider identifiers (fixes lost-response timeout matching by `reference`!)
-      const candidateProviderIds = [data.paymentLinkId, data.qrId].filter(
+      // Match across ALL official pey identifiers: codiQrId, paymentLinkId, qrId, metadata.paymentIntentId, numRef/reference
+      const candidateCodiQrIds = [parsed.codiQrId, nested.codiQrId, parsed.qrId, nested.qrId].filter(
         (v): v is string => typeof v === 'string' && v.trim().length > 0,
       );
-      const candidateRef = typeof data.reference === 'string' && data.reference.trim().length > 0 ? data.reference.trim() : null;
-      const allLookupIds = [...candidateProviderIds, ...(candidateRef ? [candidateRef] : [])];
+      const candidateProviderIds = [nested.paymentLinkId, ...candidateCodiQrIds].filter(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0,
+      );
+      const candidateNumRefRaw = parsed.numRef ?? nested.numRef ?? parsed.reference ?? nested.reference;
+      const candidateNumRef =
+        typeof candidateNumRefRaw === 'string' && candidateNumRefRaw.trim().length > 0
+          ? candidateNumRefRaw.trim()
+          : null;
+      const metaIntentId =
+        typeof rawMetadata.paymentIntentId === 'string' && rawMetadata.paymentIntentId.trim().length > 0
+          ? rawMetadata.paymentIntentId.trim()
+          : null;
+      const metaStoreId =
+        typeof rawMetadata.storeId === 'string' && rawMetadata.storeId.trim().length > 0
+          ? rawMetadata.storeId.trim()
+          : null;
+      const metaSaleId =
+        typeof rawMetadata.saleId === 'string' && rawMetadata.saleId.trim().length > 0
+          ? rawMetadata.saleId.trim()
+          : null;
 
-      if (allLookupIds.length === 0) {
-        this.recordEvent(null, webhookId, eventType, data.transactionId ?? null, params.rawBody, 'DISCREPANCY_FLAGGED', 'Missing provider intent reference', nowIso);
+      if (candidateProviderIds.length === 0 && !candidateNumRef && !metaIntentId) {
+        this.recordEvent(null, webhookId, eventType, cleanTxId, params.rawBody, 'DISCREPANCY_FLAGGED', 'Missing provider intent reference', nowIso);
         return {
           httpStatus: 200,
           processingStatus: 'DISCREPANCY_FLAGGED',
@@ -253,17 +336,49 @@ export class PeyWebhookProcessor {
       };
 
       let intent: IntentRow | undefined;
-      for (const lookupId of allLookupIds) {
+
+      // Priority 1: Match by provider_intent_id or reconciliation.codi_qr_id (globally unique ULID / Banxico IDC)
+      for (const pid of candidateProviderIds) {
         intent = this.db.get<IntentRow>(
-          `SELECT * FROM payment_intents WHERE provider = 'PEY' AND (provider_intent_id = ? OR provider_reference = ?)`,
-          [lookupId, lookupId],
+          `SELECT * FROM payment_intents WHERE provider = 'PEY' AND provider_intent_id = ? ORDER BY created_at DESC LIMIT 1`,
+          [pid],
         );
         if (intent) break;
+        const reconMatch = this.db.get<{ payment_intent_id: string }>(
+          `SELECT payment_intent_id FROM payment_intent_reconciliation WHERE codi_qr_id = ? ORDER BY created_at DESC LIMIT 1`,
+          [pid],
+        );
+        if (reconMatch) {
+          intent = this.db.get<IntentRow>(`SELECT * FROM payment_intents WHERE id = ?`, [reconMatch.payment_intent_id]);
+          if (intent) break;
+        }
+      }
+
+      // Priority 2: Match by explicit metadata.paymentIntentId
+      if (!intent && metaIntentId) {
+        intent = this.db.get<IntentRow>(`SELECT * FROM payment_intents WHERE id = ? AND provider = 'PEY'`, [metaIntentId]);
+      }
+
+      // Priority 3: Fallback match by numRef / provider_reference (recovers lost-response timeout!)
+      if (!intent && candidateNumRef) {
+        intent = metaStoreId
+          ? this.db.get<IntentRow>(
+              `SELECT * FROM payment_intents
+               WHERE provider = 'PEY' AND store_id = ? AND provider_reference = ?
+               ORDER BY created_at DESC LIMIT 1`,
+              [metaStoreId, candidateNumRef],
+            )
+          : this.db.get<IntentRow>(
+              `SELECT * FROM payment_intents
+               WHERE provider = 'PEY' AND provider_reference = ?
+               ORDER BY created_at DESC LIMIT 1`,
+              [candidateNumRef],
+            );
       }
 
       if (!intent) {
-        const label = allLookupIds.join(',');
-        this.recordEvent(null, webhookId, eventType, data.transactionId ?? null, params.rawBody, 'DISCREPANCY_FLAGGED', `Unknown paymentIntent for ${label}`, nowIso);
+        const label = [...candidateProviderIds, ...(metaIntentId ? [metaIntentId] : []), ...(candidateNumRef ? [candidateNumRef] : [])].join(',');
+        this.recordEvent(null, webhookId, eventType, cleanTxId, params.rawBody, 'DISCREPANCY_FLAGGED', `Unknown paymentIntent for ${label}`, nowIso);
         return {
           httpStatus: 200,
           processingStatus: 'DISCREPANCY_FLAGGED',
@@ -273,19 +388,60 @@ export class PeyWebhookProcessor {
         };
       }
 
-      // Backfill provider_intent_id if original creation response was lost on timeout and webhook matched by reference
+      // Validate metadata storeId / saleId & reconciliation numRef correspondence when provided
+      if (metaStoreId && metaStoreId !== intent.store_id) {
+        const reason = `Store mismatch: intent belongs to ${intent.store_id}, webhook metadata has ${metaStoreId}`;
+        this.recordEvent(intent.id, webhookId, eventType, cleanTxId, params.rawBody, 'DISCREPANCY_FLAGGED', reason, nowIso);
+        return {
+          httpStatus: 200,
+          processingStatus: 'DISCREPANCY_FLAGGED',
+          paymentIntentId: intent.id,
+          newStatus: intent.status,
+          discrepancyReason: reason,
+        };
+      }
+      if (metaSaleId && intent.sale_id && metaSaleId !== intent.sale_id) {
+        const reason = `Sale mismatch: intent belongs to ${intent.sale_id}, webhook metadata has ${metaSaleId}`;
+        this.recordEvent(intent.id, webhookId, eventType, cleanTxId, params.rawBody, 'DISCREPANCY_FLAGGED', reason, nowIso);
+        return {
+          httpStatus: 200,
+          processingStatus: 'DISCREPANCY_FLAGGED',
+          paymentIntentId: intent.id,
+          newStatus: intent.status,
+          discrepancyReason: reason,
+        };
+      }
+      if (candidateNumRef && intent.provider_reference && /^\d{1,7}$/.test(intent.provider_reference) && candidateNumRef !== intent.provider_reference) {
+        const reason = `Numeric reference mismatch: expected ${intent.provider_reference}, got ${candidateNumRef}`;
+        this.recordEvent(intent.id, webhookId, eventType, cleanTxId, params.rawBody, 'DISCREPANCY_FLAGGED', reason, nowIso);
+        return {
+          httpStatus: 200,
+          processingStatus: 'DISCREPANCY_FLAGGED',
+          paymentIntentId: intent.id,
+          newStatus: intent.status,
+          discrepancyReason: reason,
+        };
+      }
+
+      // Backfill provider_intent_id & codi_qr_id if original creation response was lost on timeout and webhook matched by reference
       if (!intent.provider_intent_id && candidateProviderIds[0]) {
         this.db.run(`UPDATE payment_intents SET provider_intent_id = ? WHERE id = ?`, [
           candidateProviderIds[0],
           intent.id,
         ]);
       }
+      if (candidateCodiQrIds[0]) {
+        this.db.run(
+          `UPDATE payment_intent_reconciliation SET codi_qr_id = COALESCE(codi_qr_id, ?), updated_at = ? WHERE payment_intent_id = ?`,
+          [candidateCodiQrIds[0], nowIso, intent.id],
+        );
+      }
 
       // Currency check
-      const incomingCurrency = (data.currency ?? 'MXN').toUpperCase();
+      const incomingCurrency = (rawCurrency ?? 'MXN').toUpperCase();
       if (incomingCurrency !== intent.currency) {
         const reason = `Currency mismatch: expected ${intent.currency}, got ${incomingCurrency}`;
-        this.recordEvent(intent.id, webhookId, eventType, data.transactionId ?? null, params.rawBody, 'DISCREPANCY_FLAGGED', reason, nowIso);
+        this.recordEvent(intent.id, webhookId, eventType, cleanTxId, params.rawBody, 'DISCREPANCY_FLAGGED', reason, nowIso);
         return {
           httpStatus: 200,
           processingStatus: 'DISCREPANCY_FLAGGED',
@@ -297,16 +453,60 @@ export class PeyWebhookProcessor {
 
       // Compute verified transaction amount & transactionId
       let txAmountCents = 0;
-      let txId = data.transactionId ?? null;
-      if (Array.isArray(data.transactions) && data.transactions.length > 0) {
-        for (const t of data.transactions) {
+      const txId = cleanTxId;
+      if (Array.isArray(nested.transactions) && nested.transactions.length > 0) {
+        for (const t of nested.transactions) {
           const parsedAmt = parsePeyAmountToCents(t.amount);
           if (parsedAmt !== null) txAmountCents += parsedAmt;
         }
-        txId = txId ?? data.transactions[data.transactions.length - 1]!.transactionId;
       } else {
-        const parsedAmt = parsePeyAmountToCents(data.amount);
+        const parsedAmt = parsePeyAmountToCents(nested.amount ?? parsed.amount);
         if (parsedAmt !== null) txAmountCents = parsedAmt;
+      }
+
+      // MULTIPLE REAL PAYMENTS ON SAME ACTIVE QR (docs.pey.mx):
+      // A single active QR can receive >1 payment with distinct transactionIds.
+      // NEVER double-count the sale AND NEVER silently discard real money received!
+      if (intent.status === 'CONFIRMED' && mapping.targetStatus === 'CONFIRMED') {
+        const reason = `ADDITIONAL_PAYMENT_RECEIVED: pago adicional de ${txAmountCents} centavos (tx=${String(txId)}) sobre QR ya confirmado`;
+        this.recordEvent(intent.id, webhookId, eventType, txId, params.rawBody, 'DISCREPANCY_FLAGGED', reason, nowIso);
+        this.db.run(
+          `INSERT INTO payment_intent_reconciliation (
+            payment_intent_id, store_id, codi_qr_id, num_ref, concept,
+            additional_payment_count, additional_payment_total_cents, review_reason, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+          ON CONFLICT(payment_intent_id) DO UPDATE SET
+            additional_payment_count = payment_intent_reconciliation.additional_payment_count + 1,
+            additional_payment_total_cents = payment_intent_reconciliation.additional_payment_total_cents + excluded.additional_payment_total_cents,
+            review_reason = excluded.review_reason,
+            updated_at = excluded.updated_at`,
+          [
+            intent.id,
+            intent.store_id,
+            candidateCodiQrIds[0] ?? intent.provider_intent_id,
+            candidateNumRef ?? intent.provider_reference,
+            parsed.concept ?? nested.concept ?? 'Cobro CoDi',
+            Math.max(0, txAmountCents),
+            reason,
+            nowIso,
+            nowIso,
+          ],
+        );
+        this.db.run(
+          `INSERT INTO payment_status_events (
+            store_id, payment_intent_id, sale_id, receivable_id, new_status,
+            confirmed_amount_cents, provider_transaction_id, created_at
+          ) VALUES (?, ?, ?, ?, 'ADDITIONAL_PAYMENT_REVIEW', ?, ?, ?)`,
+          [intent.store_id, intent.id, intent.sale_id, intent.receivable_id, txAmountCents, txId, nowIso],
+        );
+        return {
+          httpStatus: 200,
+          processingStatus: 'DISCREPANCY_FLAGGED',
+          paymentIntentId: intent.id,
+          newStatus: 'ADDITIONAL_PAYMENT_REVIEW',
+          discrepancyReason: reason,
+          additionalPayment: true,
+        };
       }
 
       // Validate partial payment amounts & txId
@@ -525,7 +725,7 @@ export class PeyWebhookProcessor {
       payment_intent_id: string;
       sale_id: string | null;
       receivable_id: string | null;
-      new_status: PaymentIntentStatus;
+      new_status: PaymentEventStatus;
       confirmed_amount_cents: number;
       provider_transaction_id: string | null;
       created_at: string;

@@ -10,6 +10,7 @@
     "test": "pnpm --filter @merchant-os/domain test && pnpm --filter @merchant-os/api test && pnpm --filter @merchant-os/mobile test",
     "typecheck": "pnpm -r typecheck",
     "api:dev": "pnpm --filter @merchant-os/api dev",
+    "api:webhook-ingress": "pnpm --filter @merchant-os/api webhook:ingress",
     "mobile:doctor": "pnpm --filter @merchant-os/mobile doctor"
   },
   "devDependencies": {

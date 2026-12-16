@@ -8,7 +8,8 @@ import {
   type PaymentMethod,
 } from '../../../../packages/domain/src/mobile';
 import { BarcodeScannerModal } from '../components/BarcodeScannerModal';
-import { QrCodeSvg } from '../components/QrCodeSvg';
+import { CodiChargeModal, type ActiveCodiCharge } from '../components/CodiChargeModal';
+import type { PeyPaymentIntentStatusDto } from '../services/apiClient';
 
 export interface PosCartItem {
   localId: string;
@@ -36,10 +37,24 @@ interface Props {
     payments: CreateSalePaymentLegInput[];
     customerId?: string | null;
     checkoutIdempotencyKey: string;
-  }) => Promise<{ qrPayload?: string; paymentUrl?: string; status: string }>;
+    saveCodiPendingOffline?: boolean;
+  }) => Promise<{
+    saleId?: string;
+    paymentIntentId?: string;
+    codiQrId?: string | null;
+    numRef?: string | null;
+    concept?: string;
+    qrString?: string;
+    qrPayload?: string;
+    paymentUrl?: string;
+    expiresAt?: string;
+    savedPendingOffline?: boolean;
+    status: string;
+  }>;
+  onRefreshCodiStatus?: (paymentIntentId: string) => Promise<PeyPaymentIntentStatusDto>;
 }
 
-export function PosScreen({ products = [], customers, onLookupBarcode, onCheckout }: Props) {
+export function PosScreen({ products = [], customers, onLookupBarcode, onCheckout, onRefreshCodiStatus }: Props) {
   const [quickName, setQuickName] = useState('Venta mostrador');
   const [quickAmountText, setQuickAmountText] = useState('');
   const [catalogSearch, setCatalogSearch] = useState('');
@@ -47,8 +62,10 @@ export function PosScreen({ products = [], customers, onLookupBarcode, onCheckou
   const [splitLegs, setSplitLegs] = useState<CreateSalePaymentLegInput[]>([]);
   const [splitAmountText, setSplitAmountText] = useState('');
   const [scannerOpen, setScannerOpen] = useState(false);
-  const [pendingQrPayload, setPendingQrPayload] = useState<string | null>(null);
   const [pendingStatusText, setPendingStatusText] = useState<string | null>(null);
+  const [activeCodiCharge, setActiveCodiCharge] = useState<ActiveCodiCharge | null>(null);
+  const [codiModalVisible, setCodiModalVisible] = useState(false);
+  const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(customers[0]?.id ?? null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const inFlightLockRef = useRef(false);
   const cartAttemptKeyRef = useRef(`attempt_${Date.now()}`);
@@ -56,7 +73,9 @@ export function PosScreen({ products = [], customers, onLookupBarcode, onCheckou
   const totalCents = cart.reduce((acc, item) => acc + Math.round((item.unitPriceCents * item.qtyMilli) / 1000), 0);
   const assignedCents = splitLegs.reduce((acc, leg) => acc + leg.tenderedCents, 0);
   const remainingCents = Math.max(0, totalCents - assignedCents);
-  const defaultCustomerId = customers[0]?.id ?? null;
+  const effectiveCustomerId =
+    (selectedCustomerId && customers.some((c) => c.id === selectedCustomerId) ? selectedCustomerId : customers[0]?.id) ??
+    null;
 
   const handleAddQuickItem = () => {
     try {
@@ -124,36 +143,73 @@ export function PosScreen({ products = [], customers, onLookupBarcode, onCheckou
     setSplitAmountText('');
   };
 
-  const executeCheckout = async (payments: CreateSalePaymentLegInput[]) => {
+  const executeCheckout = async (
+    payments: CreateSalePaymentLegInput[],
+    options?: { saveCodiPendingOffline?: boolean },
+  ) => {
     if (totalCents <= 0 || payments.length === 0 || inFlightLockRef.current) return;
     inFlightLockRef.current = true;
     setIsSubmitting(true);
     const needsCustomer = payments.some((p) => p.method === 'FIADO');
+    const codiLeg = payments.find((p) => p.method === 'CODI_QR');
     try {
       const res = await onCheckout({
         items: cart,
         payments,
-        customerId: needsCustomer ? defaultCustomerId : null,
+        customerId: needsCustomer ? effectiveCustomerId : null,
         checkoutIdempotencyKey: cartAttemptKeyRef.current,
+        saveCodiPendingOffline: options?.saveCodiPendingOffline,
       });
-      if (res.qrPayload) {
-        setPendingQrPayload(res.qrPayload);
-        setPendingStatusText(`PENDING_PAYMENT_CONFIRMATION (${res.status}) — Escanea con tu app bancaria (CoDi)`);
+      const qrStr = res.qrString ?? res.qrPayload ?? null;
+      if (codiLeg && (qrStr || res.savedPendingOffline)) {
+        setActiveCodiCharge({
+          paymentIntentId: res.paymentIntentId ?? 'pendiente',
+          codiQrId: res.codiQrId ?? null,
+          saleId: res.saleId ?? '',
+          amountCents: codiLeg.tenderedCents,
+          concept: res.concept ?? 'Cobro Merchant OS',
+          numRef: res.numRef ?? null,
+          qrString: qrStr,
+          expiresAt: res.expiresAt ?? null,
+          displayStatus: 'PENDING',
+          errorMessage: res.savedPendingOffline
+            ? 'Intención guardada localmente como PENDIENTE sin conexión. No marcada como pagada.'
+            : null,
+        });
+        setCodiModalVisible(true);
+        setPendingStatusText(
+          res.savedPendingOffline
+            ? `Intención CoDi guardada offline (PENDIENTE · Ref: ${res.paymentIntentId ?? 'local'})`
+            : `CoDi PENDIENTE · Ref ${res.numRef ?? '-'} — Toca para ver QR`,
+        );
       } else if (res.paymentUrl) {
-        setPendingQrPayload(null);
         setPendingStatusText(`PENDING_PAYMENT_CONFIRMATION — Enlace pey: ${res.paymentUrl}`);
       } else {
-        setPendingQrPayload(null);
         setPendingStatusText(null);
       }
       setCart([]);
       setSplitLegs([]);
       cartAttemptKeyRef.current = `attempt_${Date.now()}`;
     } catch (err) {
-      Alert.alert(
-        'No se pudo completar cobro',
-        err instanceof Error ? err.message : 'Verifica invariantes o conexión con pey.',
-      );
+      const msg = err instanceof Error ? err.message : 'Verifica invariantes o conexión con pey.';
+      const isOfflineNetworkErr = /network request failed|failed to fetch|timed out|abort/i.test(msg);
+      if (codiLeg && !options?.saveCodiPendingOffline && isOfflineNetworkErr) {
+        Alert.alert(
+          'Sin conexión para emitir QR CoDi',
+          `${msg}\n\nPuedes guardar la venta como intención CoDi PENDIENTE localmente (nunca se marcará pagada) o cancelar.`,
+          [
+            { text: 'Cancelar', style: 'cancel' },
+            {
+              text: 'Guardar pendiente (Offline)',
+              onPress: () => {
+                void executeCheckout(payments, { saveCodiPendingOffline: true });
+              },
+            },
+          ],
+        );
+      } else {
+        Alert.alert('No se pudo completar cobro', msg);
+      }
     } finally {
       inFlightLockRef.current = false;
       setIsSubmitting(false);
@@ -256,6 +312,32 @@ export function PosScreen({ products = [], customers, onLookupBarcode, onCheckou
 
       <View style={styles.card}>
         <Text style={styles.sectionTitle}>Pago Dividido (Restante: {formatMxn(remainingCents)})</Text>
+        {customers.length > 0 ? (
+          <View style={{ marginBottom: 4 }}>
+            <Text style={styles.label}>Cliente para Fiado:</Text>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 4 }}>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {customers.map((c) => {
+                  const selected = c.id === effectiveCustomerId;
+                  return (
+                    <Pressable
+                      key={c.id}
+                      onPress={() => setSelectedCustomerId(c.id)}
+                      style={[
+                        styles.customerChip,
+                        selected && styles.customerChipActive,
+                      ]}
+                    >
+                      <Text style={[styles.customerChipText, selected && styles.customerChipTextActive]}>
+                        {c.fullName}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </ScrollView>
+          </View>
+        ) : null}
         <TextInput placeholderTextColor="#6B7280"
           style={styles.input}
           value={splitAmountText}
@@ -329,12 +411,42 @@ export function PosScreen({ products = [], customers, onLookupBarcode, onCheckou
       </View>
 
       {pendingStatusText ? (
-        <View style={styles.pendingBox}>
-          <Text style={styles.pendingTitle}>Esperando Confirmación Autenticada de pey</Text>
+        <Pressable
+          style={styles.pendingBox}
+          onPress={() => {
+            if (activeCodiCharge) setCodiModalVisible(true);
+          }}
+        >
+          <Text style={styles.pendingTitle}>Cobro Electrónico Pendiente (pey)</Text>
           <Text style={styles.pendingText}>{pendingStatusText}</Text>
-          {pendingQrPayload ? <QrCodeSvg value={pendingQrPayload} size={200} /> : null}
-        </View>
+          {activeCodiCharge ? (
+            <Text style={{ color: '#1D4ED8', fontWeight: '700', fontSize: 12 }}>
+              Toca aquí para abrir pantalla CoDi / consultar estado
+            </Text>
+          ) : null}
+        </Pressable>
       ) : null}
+
+      <CodiChargeModal
+        visible={codiModalVisible}
+        charge={activeCodiCharge}
+        onClose={() => setCodiModalVisible(false)}
+        onRefreshStatus={onRefreshCodiStatus}
+        onStatusChanged={(updated) => {
+          setActiveCodiCharge(updated);
+          if (updated.displayStatus === 'PAID') {
+            setPendingStatusText(
+              `CoDi PAGADO · Ref ${updated.numRef ?? '-'} · Tx ${updated.providerTransactionId ?? 'verificada'}`,
+            );
+          } else if (updated.displayStatus === 'ADDITIONAL_PAYMENT_REVIEW') {
+            setPendingStatusText(
+              `CoDi PAGO ADICIONAL / REVISIÓN · Ref ${updated.numRef ?? '-'} — Toca para conciliar`,
+            );
+          } else if (updated.displayStatus === 'EXPIRED') {
+            setPendingStatusText(`CoDi EXPIRADO · Ref ${updated.numRef ?? '-'}`);
+          }
+        }}
+      />
 
       <BarcodeScannerModal
         visible={scannerOpen}
@@ -356,6 +468,10 @@ const styles = StyleSheet.create({
   primaryBtn: { flex: 1, backgroundColor: '#111827', padding: 12, borderRadius: 8, alignItems: 'center' },
   secondaryBtn: { flex: 1, backgroundColor: '#374151', padding: 12, borderRadius: 8, alignItems: 'center' },
   chipBtn: { flex: 1, padding: 10, borderRadius: 8, alignItems: 'center' },
+  customerChip: { borderWidth: 1, borderColor: '#D1D5DB', borderRadius: 999, paddingHorizontal: 12, paddingVertical: 6, backgroundColor: '#F9FAFB' },
+  customerChipActive: { borderColor: '#B45309', backgroundColor: '#FEF3C7' },
+  customerChipText: { fontSize: 12, fontWeight: '600', color: '#374151' },
+  customerChipTextActive: { color: '#92400E', fontWeight: '800' },
   smallAddBtn: { backgroundColor: '#059669', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
   btnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
   sectionTitle: { fontSize: 15, fontWeight: '700', color: '#111827' },

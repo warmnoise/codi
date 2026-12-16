@@ -51,6 +51,7 @@ test('Mobile MerchantController E2E: real SQLite offline POS + Split Cash/Fiado 
     peyWebhookSecret: TEST_SECRET,
     authTokenSecret: TEST_AUTH_SECRET,
     peyClient: stubPey,
+    peyLivePaymentsEnabled: true,
     nowSecondsProvider: () => nowSec,
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

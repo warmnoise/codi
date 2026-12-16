@@ -24,7 +24,7 @@ test('Adversarial Audit A/B/C/D: Auth, Config, Product SKU Integrity & pey Lost-
     AUTH_TOKEN_SECRET: AUTH_SECRET,
   });
   assert.equal(localCfg.host, '127.0.0.1');
-  assert.equal(localCfg.peyApiBaseUrl, 'https://sandbox.api.pey.mx');
+  assert.equal(localCfg.peyApiBaseUrl, 'https://api.pey.mx');
 
   const sandboxCfg = loadRuntimeConfig({
     APP_ENV: 'sandbox',
@@ -100,6 +100,7 @@ test('Adversarial Audit A/B/C/D: Auth, Config, Product SKU Integrity & pey Lost-
     peyWebhookSecret: WH_SECRET,
     authTokenSecret: AUTH_SECRET,
     peyClient: stubPey,
+    peyLivePaymentsEnabled: true,
     allowedOrigins: ['https://app.merchantos.mx'],
     nowSecondsProvider: () => currentSec,
   });

@@ -81,6 +81,8 @@ export type WebhookProcessingStatus =
   | 'REJECTED_SIGNATURE'
   | 'UNMAPPED_EVENT';
 
+export type PaymentEventStatus = PaymentIntentStatus | 'ADDITIONAL_PAYMENT_REVIEW';
+
 // === 18 REQUIRED DOMAIN ENTITIES (Addendum A) ===
 
 export interface Owner {

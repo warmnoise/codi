@@ -1,6 +1,7 @@
 import type {
   Cents,
   OutboxEvent,
+  PaymentEventStatus,
   PaymentIntentStatus,
   StoreRestoreSnapshot,
   SyncTransport,
@@ -71,14 +72,60 @@ export interface RecoverablePaymentEvent {
   payment_intent_id: string;
   sale_id: string | null;
   receivable_id: string | null;
-  new_status: PaymentIntentStatus;
+  new_status: PaymentEventStatus;
   confirmed_amount_cents: Cents;
   provider_transaction_id: string | null;
   created_at: string;
 }
 
+export type CodiDisplayStatus =
+  | 'PENDING'
+  | 'PAID'
+  | 'EXPIRED'
+  | 'ERROR'
+  | 'ADDITIONAL_PAYMENT_REVIEW';
+
+export interface PeyCodiQrCreatedDto {
+  paymentIntentId: string;
+  providerIntentId: string | null;
+  codiQrId: string | null;
+  numRef: string | null;
+  concept: string;
+  status: PaymentIntentStatus;
+  qrString: string;
+  qrPayload: string;
+  expirationSeconds?: number;
+  expiresAt: string;
+}
+
+export interface PeyPaymentIntentStatusDto {
+  paymentIntentId: string;
+  storeId: string;
+  saleId: string | null;
+  receivableId: string | null;
+  method: string;
+  amountCents: Cents;
+  confirmedAmountCents: Cents;
+  status: PaymentIntentStatus;
+  displayStatus: CodiDisplayStatus;
+  providerIntentId: string | null;
+  codiQrId: string | null;
+  numRef: string | null;
+  concept: string;
+  qrString: string | null;
+  qrPayload: string | null;
+  paymentUrl: string | null;
+  expirationSeconds: number | null;
+  expiresAt: string | null;
+  isExpired: boolean;
+  providerTransactionId: string | null;
+  additionalPaymentCount: number;
+  additionalPaymentTotalCents: Cents;
+  reviewReason: string | null;
+}
+
 export class MerchantApiClient implements SyncTransport {
-  private readonly baseUrl: string;
+  private baseUrl: string;
   private bearerToken: string | null;
 
   constructor(baseUrl: string, bearerToken: string | null = null) {
@@ -86,8 +133,23 @@ export class MerchantApiClient implements SyncTransport {
     this.bearerToken = bearerToken;
   }
 
+  setBaseUrl(baseUrl: string): void {
+    const clean = baseUrl.trim().replace(/\/$/, '');
+    if (clean) {
+      this.baseUrl = clean;
+    }
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
+  }
+
   setBearerToken(token: string | null): void {
     this.bearerToken = token;
+  }
+
+  hasBearerToken(): boolean {
+    return Boolean(this.bearerToken);
   }
 
   private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -338,29 +400,46 @@ export class MerchantApiClient implements SyncTransport {
     receivableId?: string;
     amountCents: Cents;
     concept: string;
+    numRef?: string;
+    expirationSeconds?: number;
     idempotencyKey: string;
-  }): Promise<{
-    paymentIntentId: string;
-    providerIntentId: string | null;
-    status: PaymentIntentStatus;
-    qrPayload: string;
-    expiresAt: string;
-  }> {
+  }): Promise<PeyCodiQrCreatedDto> {
     const res = await fetch(`${this.baseUrl}/v1/payments/codi-qr`, {
       method: 'POST',
       headers: this.authHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify(input),
     });
     if (!res.ok) {
-      throw new Error(`No se pudo generar QR CoDi con pey (HTTP ${res.status}). Verifica conexión.`);
+      throw await this.parseError(res, 'No se pudo generar QR CoDi con pey');
     }
-    return (await res.json()) as {
+    const json = (await res.json()) as Partial<PeyCodiQrCreatedDto> & {
       paymentIntentId: string;
-      providerIntentId: string | null;
       status: PaymentIntentStatus;
-      qrPayload: string;
       expiresAt: string;
     };
+    const qrString = json.qrString ?? json.qrPayload ?? '';
+    return {
+      paymentIntentId: json.paymentIntentId,
+      providerIntentId: json.providerIntentId ?? null,
+      codiQrId: json.codiQrId ?? json.providerIntentId ?? null,
+      numRef: json.numRef ?? null,
+      concept: json.concept ?? input.concept,
+      status: json.status,
+      qrString,
+      qrPayload: qrString,
+      expirationSeconds: json.expirationSeconds,
+      expiresAt: json.expiresAt,
+    };
+  }
+
+  async getPaymentIntentStatus(paymentIntentId: string): Promise<PeyPaymentIntentStatusDto> {
+    const res = await fetch(`${this.baseUrl}/v1/payments/${encodeURIComponent(paymentIntentId)}`, {
+      headers: this.authHeaders(),
+    });
+    if (!res.ok) {
+      throw await this.parseError(res, 'No se pudo consultar el estado del cobro CoDi');
+    }
+    return (await res.json()) as PeyPaymentIntentStatusDto;
   }
 
   async createPeyPaymentLink(input: {

@@ -91,6 +91,7 @@ test('Mandatory Security & Duplicate-Prevention Suite (All 10 Scenarios from Add
     peyWebhookSecret: WH_SECRET,
     authTokenSecret: AUTH_SECRET,
     peyClient: stubPey,
+    peyLivePaymentsEnabled: true,
     nowSecondsProvider: () => nowSec,
     onRecoveryToken: (email, token) => {
       deliveredRecoveryTokens.set(email, token);

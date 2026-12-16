@@ -327,6 +327,8 @@ class AndroidSecureSessionStore(
     const val PROD_SESSION_ALIAS = "mx.merchantos.mobile.auth_session_key_v1"
     const val DEMO_SESSION_PREFS = "mx.merchantos.mobile.auth_session_demo"
     const val DEMO_SESSION_ALIAS = "mx.merchantos.mobile.auth_session_key_demo_v1"
+    const val ACCEPTANCE_SESSION_PREFS = "mx.merchantos.mobile.auth_session_acceptance"
+    const val ACCEPTANCE_SESSION_ALIAS = "mx.merchantos.mobile.auth_session_key_acceptance_v1"
     private const val AES_GCM_TRANSFORMATION = "AES/GCM/NoPadding"
     private const val PREF_SESSION_CT = "auth_session_ct_v1"
     private const val PREF_SESSION_IV = "auth_session_iv_v1"
@@ -370,6 +372,12 @@ class VaultKeystoreModule(
     context = reactContext,
     prefsName = AndroidSecureSessionStore.DEMO_SESSION_PREFS,
     keyAlias = AndroidSecureSessionStore.DEMO_SESSION_ALIAS,
+  )
+
+  private val acceptanceSessionStore = AndroidSecureSessionStore(
+    context = reactContext,
+    prefsName = AndroidSecureSessionStore.ACCEPTANCE_SESSION_PREFS,
+    keyAlias = AndroidSecureSessionStore.ACCEPTANCE_SESSION_ALIAS,
   )
 
   override fun getName(): String = NAME
@@ -568,6 +576,15 @@ class VaultKeystoreModule(
           )
         }
         demoSessionStore
+      }
+      "acceptance" -> {
+        if (!BuildConfig.ALLOW_QA_ACCEPTANCE) {
+          throw VaultKeystoreException(
+            "DEMO_DISABLED_IN_RELEASE",
+            "Las sesiones QA están deshabilitadas en compilaciones RELEASE.",
+          )
+        }
+        acceptanceSessionStore
       }
       else -> throw VaultKeystoreException("INVALID_PROFILE", "Perfil de sesión inválido.")
     }

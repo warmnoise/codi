@@ -271,6 +271,33 @@ CREATE TABLE IF NOT EXISTS payment_webhook_events (
   received_at TEXT NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_payment_webhook_tx_id
+  ON payment_webhook_events(provider, provider_transaction_id)
+  WHERE provider_transaction_id IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS payment_intent_reconciliation (
+  payment_intent_id TEXT PRIMARY KEY REFERENCES payment_intents(id),
+  store_id TEXT NOT NULL REFERENCES stores(id),
+  codi_qr_id TEXT,
+  num_ref TEXT,
+  concept TEXT NOT NULL,
+  expiration_seconds INTEGER,
+  provider_raw_response TEXT,
+  additional_payment_count INTEGER NOT NULL DEFAULT 0 CHECK (additional_payment_count >= 0),
+  additional_payment_total_cents INTEGER NOT NULL DEFAULT 0 CHECK (additional_payment_total_cents >= 0),
+  review_reason TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_payment_intent_recon_codi_qr
+  ON payment_intent_reconciliation(codi_qr_id)
+  WHERE codi_qr_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_payment_intent_recon_num_ref
+  ON payment_intent_reconciliation(store_id, num_ref)
+  WHERE num_ref IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS outbox_events (
   id TEXT PRIMARY KEY,
   store_id TEXT NOT NULL REFERENCES stores(id),

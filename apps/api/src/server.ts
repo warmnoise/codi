@@ -13,7 +13,13 @@ import {
   type AuthSessionClaims,
   type SqliteExecutor,
 } from '../../../packages/domain/src/index.ts';
-import type { PeyClient } from './pey-client.ts';
+import {
+  PeyApiError,
+  normalizeCodiExpiration,
+  normalizeCodiNumRef,
+  sanitizeCodiConcept,
+  type PeyClient,
+} from './pey-client.ts';
 
 const MAX_BODY_BYTES = 1_048_576; // 1 MiB
 
@@ -82,6 +88,8 @@ export interface ApiServerConfig {
   peyWebhookSecret: string;
   authTokenSecret: string;
   peyClient?: PeyClient;
+  /** Fail-closed LIVE payments gate (`PEY_LIVE_PAYMENTS_ENABLED`). Defaults strictly to `false`. */
+  peyLivePaymentsEnabled?: boolean;
   allowedOrigins?: string[];
   rateLimitPerMinute?: number;
   trustProxy?: boolean;
@@ -96,6 +104,7 @@ export function createApiServer(config: ApiServerConfig): Server {
   const authService = new AuthService({ db: config.db, tokenSecret: config.authTokenSecret });
   const storeEngine = new StoreEngine(config.db, nodeCryptoProvider);
   const allowedOrigins = config.allowedOrigins ?? [];
+  const peyLivePaymentsEnabled = config.peyLivePaymentsEnabled === true;
   const rateLimitPerMinute = config.rateLimitPerMinute ?? 120;
   const rateWindows = new Map<string, { windowStart: number; count: number }>();
 
@@ -226,6 +235,18 @@ export function createApiServer(config: ApiServerConfig): Server {
         const claims = requireAuth(req);
         authService.logout(claims.sessionId, claims.userId);
         return reply(200, { ok: true });
+      }
+
+      if (method === 'POST' && url.pathname === '/v1/auth/change-password') {
+        const claims = requireAuth(req);
+        const body = parseJsonBody<{ currentPassword: string; newPassword: string }>(await readRawBody(req));
+        authService.changePassword({
+          userId: claims.userId,
+          storeId: claims.storeId,
+          currentPassword: body.currentPassword,
+          newPassword: body.newPassword,
+        });
+        return reply(200, { ok: true, sessionsRevoked: true });
       }
 
       // Never leaks recoveryToken in HTTP response and never enumerates unregistered emails!
@@ -435,20 +456,28 @@ export function createApiServer(config: ApiServerConfig): Server {
         return reply(201, created);
       }
 
-      // Authenticated `pey` Payment Intent Creation (Idempotent + Duplicate-Charge & Timeout Safe)
+      // Authenticated `pey` Payment Intent Creation (Idempotent + Duplicate-Charge & Timeout Safe + Fail-Closed LIVE Lock)
       if (method === 'POST' && (url.pathname === '/v1/payments/codi-qr' || url.pathname === '/v1/payments/payment-link')) {
-        if (!config.peyClient) {
-          return reply(503, { error: 'PEY_CLIENT_NOT_CONFIGURED' });
-        }
         const body = parseJsonBody<{
           storeId: string;
           saleId?: string | null;
           receivableId?: string | null;
           amountCents: number;
           concept: string;
+          numRef?: string;
+          expirationSeconds?: number;
           idempotencyKey: string;
         }>(await readRawBody(req));
         requireAuth(req, body.storeId);
+        if (!peyLivePaymentsEnabled) {
+          return reply(503, {
+            error: 'PAYMENTS_DISABLED',
+            message: 'Los cobros LIVE con pey están deshabilitados (PEY_LIVE_PAYMENTS_ENABLED=false).',
+          });
+        }
+        if (!config.peyClient) {
+          return reply(503, { error: 'PEY_CLIENT_NOT_CONFIGURED', message: 'PEY_API_KEY no está configurada en el servidor.' });
+        }
         assertPositiveCents(body.amountCents, 'amountCents');
         if (!body.idempotencyKey || !body.idempotencyKey.trim()) {
           return reply(400, { error: 'IDEMPOTENCY_KEY_REQUIRED' });
@@ -456,6 +485,20 @@ export function createApiServer(config: ApiServerConfig): Server {
 
         const isQr = url.pathname.endsWith('/codi-qr');
         const paymentMethod = isQr ? 'CODI_QR' : 'PAYMENT_LINK';
+        const safeConcept = sanitizeCodiConcept(body.concept ?? '');
+        let safeNumRef: string | undefined;
+        let safeExpiration: number | undefined;
+        if (isQr) {
+          try {
+            safeNumRef = normalizeCodiNumRef(body.numRef);
+            safeExpiration = normalizeCodiExpiration(body.expirationSeconds);
+          } catch (valErr) {
+            return reply(400, {
+              error: 'INVALID_CODI_PARAMETERS',
+              message: valErr instanceof Error ? valErr.message : 'Parámetros CoDi inválidos',
+            });
+          }
+        }
 
         // 1. Exact idempotencyKey reuse with strict parameter-consistency validation!
         const existingByKey = config.db.get<{
@@ -467,6 +510,7 @@ export function createApiServer(config: ApiServerConfig): Server {
           amount_cents: number;
           status: string;
           provider_intent_id: string | null;
+          provider_reference: string | null;
           qr_payload: string | null;
           payment_url: string | null;
           expires_at: string | null;
@@ -478,8 +522,8 @@ export function createApiServer(config: ApiServerConfig): Server {
           if (
             existingByKey.amount_cents !== body.amountCents ||
             existingByKey.method !== paymentMethod ||
-            (existingByKey.sale_id ?? null) !== (body.saleId ?? null) ||
-            (existingByKey.receivable_id ?? null) !== (body.receivableId ?? null)
+            (body.saleId !== undefined && (existingByKey.sale_id ?? null) !== (body.saleId ?? null)) ||
+            (body.receivableId !== undefined && (existingByKey.receivable_id ?? null) !== (body.receivableId ?? null))
           ) {
             return reply(409, {
               error: 'IDEMPOTENCY_PARAMETER_MISMATCH',
@@ -494,15 +538,56 @@ export function createApiServer(config: ApiServerConfig): Server {
               message: 'Intento previo sin respuesta confirmada de pey; conciliar antes de crear otro QR.',
             });
           }
+          const recon = config.db.get<{
+            codi_qr_id: string | null;
+            num_ref: string | null;
+            concept: string;
+            expiration_seconds: number | null;
+          }>(`SELECT codi_qr_id, num_ref, concept, expiration_seconds FROM payment_intent_reconciliation WHERE payment_intent_id = ?`, [
+            existingByKey.id,
+          ]);
           return reply(200, {
             paymentIntentId: existingByKey.id,
             status: existingByKey.status,
             providerIntentId: existingByKey.provider_intent_id,
+            codiQrId: recon?.codi_qr_id ?? existingByKey.provider_intent_id,
+            numRef: recon?.num_ref ?? existingByKey.provider_reference,
+            concept: recon?.concept ?? safeConcept,
+            qrString: existingByKey.qr_payload,
             qrPayload: existingByKey.qr_payload,
             paymentUrl: existingByKey.payment_url,
+            expirationSeconds: recon?.expiration_seconds ?? null,
             expiresAt: existingByKey.expires_at,
             idempotentReplay: true,
           });
+        }
+
+        // Validate store, sale status & due amount for new payment intents when saleId exists on server
+        if (body.saleId) {
+          const saleRow = config.db.get<{
+            id: string;
+            store_id: string;
+            status: string;
+            amount_due_cents: number;
+            total_cents: number;
+          }>(`SELECT id, store_id, status, amount_due_cents, total_cents FROM sales WHERE id = ?`, [body.saleId]);
+          if (saleRow) {
+            if (saleRow.store_id !== body.storeId) {
+              return reply(403, { error: 'CROSS_TENANT_SALE', message: 'La venta no pertenece a este comercio.' });
+            }
+            if (saleRow.status === 'CANCELLED' || saleRow.status === 'FULLY_PAID') {
+              return reply(409, {
+                error: 'SALE_NOT_PAYABLE',
+                message: `La venta ${saleRow.id} no admite nuevos cobros (estado: ${saleRow.status}).`,
+              });
+            }
+            if (body.amountCents > saleRow.amount_due_cents) {
+              return reply(400, {
+                error: 'AMOUNT_EXCEEDS_SALE_DUE',
+                message: `El importe (${body.amountCents} centavos) supera el saldo pendiente de la venta (${saleRow.amount_due_cents} centavos).`,
+              });
+            }
+          }
         }
 
         // 2. Active sale-level or receivable-level duplicate guard across ALL pey methods!
@@ -512,8 +597,10 @@ export function createApiServer(config: ApiServerConfig): Server {
             status: string;
             qr_payload: string | null;
             payment_url: string | null;
+            expires_at: string | null;
+            provider_reference: string | null;
           }>(
-            `SELECT id, status, qr_payload, payment_url FROM payment_intents
+            `SELECT id, status, qr_payload, payment_url, expires_at, provider_reference FROM payment_intents
              WHERE store_id = ? AND sale_id = ? AND provider = 'PEY'
                AND status IN ('DRAFT', 'PENDING', 'PROCESSING', 'PARTIALLY_PAID', 'CONFIRMED')`,
             [body.storeId, body.saleId],
@@ -523,8 +610,11 @@ export function createApiServer(config: ApiServerConfig): Server {
               error: 'DUPLICATE_ACTIVE_PAYMENT',
               paymentIntentId: activeForSale.id,
               status: activeForSale.status,
+              numRef: activeForSale.provider_reference,
+              qrString: activeForSale.qr_payload,
               qrPayload: activeForSale.qr_payload,
               paymentUrl: activeForSale.payment_url,
+              expiresAt: activeForSale.expires_at,
             });
           }
         }
@@ -546,55 +636,106 @@ export function createApiServer(config: ApiServerConfig): Server {
 
         const intentId = makeId('pi');
         const nowIso = new Date().toISOString();
+        const providerRef = isQr ? safeNumRef! : intentId;
 
         // Atomic INSERT enforces UNIQUE constraints even under true concurrent Promise.all race!
         try {
-          config.db.run(
-            `INSERT INTO payment_intents (
-              id, store_id, sale_id, receivable_id, provider, method, amount_cents,
-              confirmed_amount_cents, currency, status, provider_intent_id, provider_reference,
-              qr_payload, payment_url, expires_at, idempotency_key, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, 'PEY', ?, ?, 0, 'MXN', 'DRAFT', NULL, ?, NULL, NULL, NULL, ?, ?, ?)`,
-            [
-              intentId,
-              body.storeId,
-              body.saleId ?? null,
-              body.receivableId ?? null,
-              paymentMethod,
-              body.amountCents,
-              intentId,
-              body.idempotencyKey,
-              nowIso,
-              nowIso,
-            ],
-          );
+          config.db.transaction(() => {
+            config.db.run(
+              `INSERT INTO payment_intents (
+                id, store_id, sale_id, receivable_id, provider, method, amount_cents,
+                confirmed_amount_cents, currency, status, provider_intent_id, provider_reference,
+                qr_payload, payment_url, expires_at, idempotency_key, created_at, updated_at
+              ) VALUES (?, ?, ?, ?, 'PEY', ?, ?, 0, 'MXN', 'DRAFT', NULL, ?, NULL, NULL, NULL, ?, ?, ?)`,
+              [
+                intentId,
+                body.storeId,
+                body.saleId ?? null,
+                body.receivableId ?? null,
+                paymentMethod,
+                body.amountCents,
+                providerRef,
+                body.idempotencyKey,
+                nowIso,
+                nowIso,
+              ],
+            );
+            if (isQr) {
+              config.db.run(
+                `INSERT INTO payment_intent_reconciliation (
+                  payment_intent_id, store_id, codi_qr_id, num_ref, concept, expiration_seconds,
+                  provider_raw_response, additional_payment_count, additional_payment_total_cents,
+                  review_reason, created_at, updated_at
+                ) VALUES (?, ?, NULL, ?, ?, ?, NULL, 0, 0, NULL, ?, ?)`,
+                [intentId, body.storeId, providerRef, safeConcept, safeExpiration ?? null, nowIso, nowIso],
+              );
+            }
+          });
         } catch {
           return reply(409, { error: 'DUPLICATE_ACTIVE_PAYMENT' });
         }
 
         try {
           if (isQr) {
+            const metadata: Record<string, string> = {
+              storeId: body.storeId,
+              paymentIntentId: intentId,
+            };
+            if (body.saleId) metadata.saleId = body.saleId;
+            if (body.receivableId) metadata.receivableId = body.receivableId;
+
             const peyRes = await config.peyClient.createCodiQr({
               amountCents: body.amountCents,
-              concept: body.concept,
-              reference: intentId,
+              concept: safeConcept,
+              numRef: providerRef,
+              reference: providerRef,
+              expirationSeconds: safeExpiration,
+              metadata,
             });
             const nextStatus = assertPaymentTransition('DRAFT', 'PENDING');
-            config.db.run(
-              `UPDATE payment_intents SET status = ?, provider_intent_id = ?, qr_payload = ?, expires_at = ?, updated_at = ? WHERE id = ?`,
-              [nextStatus, peyRes.providerIntentId, peyRes.qrPayload, peyRes.expiresAt, new Date().toISOString(), intentId],
-            );
+            const qrString = peyRes.qrString ?? peyRes.qrPayload;
+            const codiQrId = peyRes.codiQrId ?? peyRes.providerIntentId;
+            const finalNumRef = peyRes.numRef ?? providerRef;
+            const updatedIso = new Date().toISOString();
+
+            config.db.transaction(() => {
+              config.db.run(
+                `UPDATE payment_intents
+                 SET status = ?, provider_intent_id = ?, provider_reference = ?, qr_payload = ?, expires_at = ?, updated_at = ?
+                 WHERE id = ?`,
+                [nextStatus, peyRes.providerIntentId, finalNumRef, qrString, peyRes.expiresAt, updatedIso, intentId],
+              );
+              config.db.run(
+                `UPDATE payment_intent_reconciliation
+                 SET codi_qr_id = ?, num_ref = ?, expiration_seconds = ?, provider_raw_response = ?, updated_at = ?
+                 WHERE payment_intent_id = ?`,
+                [
+                  codiQrId,
+                  finalNumRef,
+                  peyRes.expirationSeconds ?? safeExpiration ?? null,
+                  peyRes.rawResponse ?? null,
+                  updatedIso,
+                  intentId,
+                ],
+              );
+            });
+
             return reply(201, {
               paymentIntentId: intentId,
               status: nextStatus,
               providerIntentId: peyRes.providerIntentId,
-              qrPayload: peyRes.qrPayload,
+              codiQrId,
+              numRef: finalNumRef,
+              concept: safeConcept,
+              qrString,
+              qrPayload: qrString,
+              expirationSeconds: peyRes.expirationSeconds ?? safeExpiration,
               expiresAt: peyRes.expiresAt,
             });
           } else {
             const peyRes = await config.peyClient.createPaymentLink({
               amountCents: body.amountCents,
-              concept: body.concept,
+              concept: safeConcept,
               reference: intentId,
             });
             const nextStatus = assertPaymentTransition('DRAFT', 'PENDING');
@@ -611,18 +752,131 @@ export function createApiServer(config: ApiServerConfig): Server {
             });
           }
         } catch (err) {
-          // Keep uncertain upstream outcome in PROCESSING so retries NEVER spawn a 2nd QR!
+          if (err instanceof PeyApiError && !err.retryable) {
+            // Definitive 400 / 401 / 403 rejection: pey did NOT create a QR; mark FAILED so cashier can fix/retry cleanly
+            const failIso = new Date().toISOString();
+            config.db.run(`UPDATE payment_intents SET status = 'FAILED', updated_at = ? WHERE id = ?`, [
+              failIso,
+              intentId,
+            ]);
+            if (err.providerBody) {
+              config.db.run(
+                `UPDATE payment_intent_reconciliation SET review_reason = ?, updated_at = ? WHERE payment_intent_id = ?`,
+                [err.providerBody, failIso, intentId],
+              );
+            }
+            console.warn(`[pey-api] status=${err.httpStatus} code=${err.code} detail=${err.providerBody ?? 'none'}`);
+            const outStatus = err.httpStatus === 400 || err.httpStatus === 422 ? 400 : 502;
+            return reply(outStatus, {
+              error: err.code,
+              paymentIntentId: intentId,
+              status: 'FAILED',
+              message: err.providerBody ? `${err.message} (${err.providerBody})` : err.message,
+            });
+          }
+          // Uncertain upstream outcome (429 / 500 / 503 / timeout): keep in PROCESSING so retries NEVER spawn a 2nd QR!
           config.db.run(`UPDATE payment_intents SET status = 'PROCESSING', updated_at = ? WHERE id = ?`, [
             new Date().toISOString(),
             intentId,
           ]);
-          return reply(504, {
-            error: 'PEY_UPSTREAM_TIMEOUT_OR_ERROR',
+          const outStatus =
+            err instanceof PeyApiError
+              ? err.httpStatus === 429
+                ? 429
+                : err.httpStatus === 503
+                  ? 503
+                  : err.httpStatus >= 500
+                    ? 502
+                    : 504
+              : 504;
+          return reply(outStatus, {
+            error: err instanceof PeyApiError ? err.code : 'PEY_UPSTREAM_TIMEOUT_OR_ERROR',
             paymentIntentId: intentId,
             status: 'PROCESSING',
             message: err instanceof Error ? err.message : 'Upstream pey timeout',
           });
         }
+      }
+
+      // Authenticated Payment Intent Status & Reconciliation Lookup (derived strictly from persisted server state)
+      const intentGetMatch = /^\/v1\/payments\/([^/]+)$/.exec(url.pathname);
+      if (method === 'GET' && intentGetMatch) {
+        const claims = requireAuth(req);
+        const intentId = decodeURIComponent(intentGetMatch[1]!);
+        const intent = config.db.get<{
+          id: string;
+          store_id: string;
+          sale_id: string | null;
+          receivable_id: string | null;
+          method: string;
+          amount_cents: number;
+          confirmed_amount_cents: number;
+          status: string;
+          provider_intent_id: string | null;
+          provider_reference: string | null;
+          qr_payload: string | null;
+          payment_url: string | null;
+          expires_at: string | null;
+          created_at: string;
+          updated_at: string;
+        }>(`SELECT * FROM payment_intents WHERE id = ? AND store_id = ?`, [intentId, claims.storeId]);
+        if (!intent) {
+          return reply(404, { error: 'INTENT_NOT_FOUND' });
+        }
+        const recon = config.db.get<{
+          codi_qr_id: string | null;
+          num_ref: string | null;
+          concept: string;
+          expiration_seconds: number | null;
+          additional_payment_count: number;
+          additional_payment_total_cents: number;
+          review_reason: string | null;
+        }>(`SELECT * FROM payment_intent_reconciliation WHERE payment_intent_id = ?`, [intent.id]);
+        const lastConfirmedEv = config.db.get<{ provider_transaction_id: string | null }>(
+          `SELECT provider_transaction_id FROM payment_webhook_events
+           WHERE payment_intent_id = ? AND processing_status = 'PROCESSED' AND signature_verified = 1
+           ORDER BY received_at DESC LIMIT 1`,
+          [intent.id],
+        );
+        const nowMs = (config.nowSecondsProvider?.() ?? Math.floor(Date.now() / 1000)) * 1000;
+        const isExpired = Boolean(intent.expires_at && nowMs > Date.parse(intent.expires_at));
+        const additionalCount = recon?.additional_payment_count ?? 0;
+        const displayStatus =
+          intent.status === 'CONFIRMED' && additionalCount > 0
+            ? 'ADDITIONAL_PAYMENT_REVIEW'
+            : intent.status === 'CONFIRMED'
+              ? 'PAID'
+              : intent.status === 'EXPIRED' || (intent.status === 'PENDING' && isExpired)
+                ? 'EXPIRED'
+                : intent.status === 'FAILED'
+                  ? 'ERROR'
+                  : 'PENDING';
+
+        return reply(200, {
+          paymentIntentId: intent.id,
+          storeId: intent.store_id,
+          saleId: intent.sale_id,
+          receivableId: intent.receivable_id,
+          method: intent.method,
+          amountCents: intent.amount_cents,
+          confirmedAmountCents: intent.confirmed_amount_cents,
+          status: intent.status,
+          displayStatus,
+          providerIntentId: intent.provider_intent_id,
+          codiQrId: recon?.codi_qr_id ?? intent.provider_intent_id,
+          numRef: recon?.num_ref ?? intent.provider_reference,
+          concept: recon?.concept ?? 'Cobro Merchant OS',
+          qrString: intent.qr_payload,
+          qrPayload: intent.qr_payload,
+          paymentUrl: intent.payment_url,
+          expirationSeconds: recon?.expiration_seconds ?? null,
+          expiresAt: intent.expires_at,
+          isExpired,
+          providerTransactionId: lastConfirmedEv?.provider_transaction_id ?? null,
+          additionalPaymentCount: additionalCount,
+          additionalPaymentTotalCents: recon?.additional_payment_total_cents ?? 0,
+          reviewReason: recon?.review_reason ?? null,
+        });
       }
 
       // Authenticated Deterministic Expiration (Auth FIRST to prevent ID enumeration; blocks expiring uncertain PROCESSING!)

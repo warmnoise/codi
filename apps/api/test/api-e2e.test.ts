@@ -51,6 +51,7 @@ test('API E2E: pey CoDi QR creation, raw-body Standard Webhook verification, clo
     peyWebhookSecret: TEST_SECRET,
     authTokenSecret: TEST_AUTH_SECRET,
     peyClient: stubPey,
+    peyLivePaymentsEnabled: true,
     nowSecondsProvider: () => nowSec,
   });
 
@@ -184,6 +185,7 @@ test('API E2E: pey payment_link.status_updated (PROCESSING -> PARTIAL -> PAID), 
     peyWebhookSecret: TEST_SECRET,
     authTokenSecret: TEST_AUTH_SECRET,
     peyClient: stubPey,
+    peyLivePaymentsEnabled: true,
     nowSecondsProvider: () => nowSec,
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

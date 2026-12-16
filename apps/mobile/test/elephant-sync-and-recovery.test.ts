@@ -52,6 +52,7 @@ test('Elephant Regression: real server replication, stolen-phone restore, Fiado 
     peyWebhookSecret: WH_SECRET,
     authTokenSecret: AUTH_SECRET,
     peyClient: stubPey,
+    peyLivePaymentsEnabled: true,
     nowSecondsProvider: () => nowSec,
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

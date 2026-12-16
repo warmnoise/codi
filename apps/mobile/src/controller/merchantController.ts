@@ -12,7 +12,10 @@ import {
   type SqliteExecutor,
   type SyncState,
 } from '../../../../packages/domain/src/mobile.ts';
-import type { MerchantApiClient } from '../services/apiClient.ts';
+import type {
+  MerchantApiClient,
+  PeyPaymentIntentStatusDto,
+} from '../services/apiClient.ts';
 
 export interface MobileSnapshot {
   storeId: string;
@@ -143,6 +146,26 @@ export class MerchantController {
          updated_at = excluded.updated_at`,
       [this.storeId, input.syncEnabled ? 1 : 0, cleanUrl, now],
     );
+    if (cleanUrl) {
+      this.apiClient.setBaseUrl(cleanUrl);
+    }
+  }
+
+  configureRemoteSession(input: { apiBaseUrl?: string | null; bearerToken?: string | null }): void {
+    if (input.apiBaseUrl) {
+      this.apiClient.setBaseUrl(input.apiBaseUrl);
+    }
+    if (input.bearerToken !== undefined) {
+      this.apiClient.setBearerToken(input.bearerToken);
+    }
+  }
+
+  async loginRemoteBackend(email: string, password: string) {
+    return this.apiClient.login(email, password);
+  }
+
+  hasRemoteSession(): boolean {
+    return this.apiClient.hasBearerToken();
   }
 
   hasExistingStore(): boolean {
@@ -383,7 +406,20 @@ export class MerchantController {
     discountCents?: Cents;
     ownerPinForHighDiscount?: string;
     checkoutIdempotencyKey?: string;
-  }): Promise<{ sale: Sale; qrPayload?: string; paymentUrl?: string; paymentIntentId?: string }> {
+    concept?: string;
+    saveCodiPendingOffline?: boolean;
+  }): Promise<{
+    sale: Sale;
+    qrPayload?: string;
+    qrString?: string;
+    paymentUrl?: string;
+    paymentIntentId?: string;
+    codiQrId?: string | null;
+    numRef?: string | null;
+    concept?: string;
+    expiresAt?: string;
+    savedPendingOffline?: boolean;
+  }> {
     const cashSessionId = this.requireOpenCashSessionId();
     const saleKey = input.checkoutIdempotencyKey ?? portableCryptoProvider.makeId('sale');
 
@@ -400,6 +436,13 @@ export class MerchantController {
     }
   }
 
+  private buildCodiConcept(items: CreateSaleItemInput[], explicitConcept?: string): string {
+    const base =
+      explicitConcept?.trim() ||
+      (items.length === 1 ? `Venta ${items[0]!.productName}` : `Venta ${items.length} arts`);
+    return base.replace(/[\r\n\t]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || 'Cobro Merchant OS';
+  }
+
   private async executeCheckoutLocked(
     input: {
       items: CreateSaleItemInput[];
@@ -408,10 +451,23 @@ export class MerchantController {
       discountCents?: Cents;
       ownerPinForHighDiscount?: string;
       checkoutIdempotencyKey?: string;
+      concept?: string;
+      saveCodiPendingOffline?: boolean;
     },
     cashSessionId: string,
     saleKey: string,
-  ): Promise<{ sale: Sale; qrPayload?: string; paymentUrl?: string; paymentIntentId?: string }> {
+  ): Promise<{
+    sale: Sale;
+    qrPayload?: string;
+    qrString?: string;
+    paymentUrl?: string;
+    paymentIntentId?: string;
+    codiQrId?: string | null;
+    numRef?: string | null;
+    concept?: string;
+    expiresAt?: string;
+    savedPendingOffline?: boolean;
+  }> {
     const electronicLegs = input.payments.filter(
       (p) => p.method === 'CODI_QR' || p.method === 'PAYMENT_LINK',
     );
@@ -419,6 +475,7 @@ export class MerchantController {
       throw new Error('MULTIPLE_ELECTRONIC_LEGS_NOT_SUPPORTED: solo se admite un cobro electrónico por venta.');
     }
     const electronicLeg = electronicLegs[0];
+    const concept = this.buildCodiConcept(input.items, input.concept);
 
     // For electronic legs, create external `pey` PaymentIntent BEFORE recording the pending leg.
     // Reuses deterministic idempotencyKey derived from saleKey so retries NEVER create a 2nd QR!
@@ -426,26 +483,36 @@ export class MerchantController {
     let paymentUrl: string | undefined;
     let paymentIntentId: string | undefined;
     let providerIntentId: string | null | undefined;
+    let codiQrId: string | null | undefined;
+    let numRef: string | null | undefined;
     let expiresAt: string | undefined;
+    let savedPendingOffline = false;
 
     if (electronicLeg) {
       const idemIntent = `${saleKey}:intent`;
-      if (electronicLeg.method === 'CODI_QR') {
+      if (electronicLeg.method === 'CODI_QR' && input.saveCodiPendingOffline) {
+        // Explicit offline-pending capture (Section 7): saves DRAFT intent locally, NEVER marks PAID!
+        paymentIntentId = portableCryptoProvider.makeId('pi_off');
+        savedPendingOffline = true;
+      } else if (electronicLeg.method === 'CODI_QR') {
         const res = await this.apiClient.createPeyCodiQr({
           storeId: this.storeId,
           amountCents: electronicLeg.tenderedCents,
-          concept: 'Cobro Merchant OS',
+          concept,
+          expirationSeconds: 600,
           idempotencyKey: idemIntent,
         });
         paymentIntentId = res.paymentIntentId;
         providerIntentId = res.providerIntentId;
-        qrPayload = res.qrPayload;
+        codiQrId = res.codiQrId;
+        numRef = res.numRef;
+        qrPayload = res.qrString || res.qrPayload;
         expiresAt = res.expiresAt;
       } else {
         const res = await this.apiClient.createPeyPaymentLink({
           storeId: this.storeId,
           amountCents: electronicLeg.tenderedCents,
-          concept: 'Cobro Merchant OS',
+          concept,
           idempotencyKey: idemIntent,
         });
         paymentIntentId = res.paymentIntentId;
@@ -463,14 +530,15 @@ export class MerchantController {
             id, store_id, sale_id, receivable_id, provider, method, amount_cents,
             confirmed_amount_cents, currency, status, provider_intent_id, provider_reference,
             qr_payload, payment_url, expires_at, idempotency_key, created_at, updated_at
-          ) VALUES (?, ?, NULL, NULL, 'PEY', ?, ?, 0, 'MXN', 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, NULL, NULL, 'PEY', ?, ?, 0, 'MXN', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             paymentIntentId,
             this.storeId,
             electronicLeg.method,
             electronicLeg.tenderedCents,
+            savedPendingOffline ? 'DRAFT' : 'PENDING',
             providerIntentId ?? null,
-            paymentIntentId,
+            numRef ?? paymentIntentId,
             qrPayload ?? null,
             paymentUrl ?? null,
             expiresAt ?? null,
@@ -479,6 +547,16 @@ export class MerchantController {
             nowIso,
           ],
         );
+        if (electronicLeg.method === 'CODI_QR') {
+          this.db.run(
+            `INSERT OR IGNORE INTO payment_intent_reconciliation (
+              payment_intent_id, store_id, codi_qr_id, num_ref, concept, expiration_seconds,
+              provider_raw_response, additional_payment_count, additional_payment_total_cents,
+              review_reason, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 600, NULL, 0, 0, NULL, ?, ?)`,
+            [paymentIntentId, this.storeId, codiQrId ?? null, numRef ?? null, concept, nowIso, nowIso],
+          );
+        }
       }
 
       const paymentsWithIntent = input.payments.map((p) =>
@@ -506,7 +584,31 @@ export class MerchantController {
       return created;
     });
 
-    return { sale, qrPayload, paymentUrl, paymentIntentId };
+    return {
+      sale,
+      qrPayload,
+      qrString: qrPayload,
+      paymentUrl,
+      paymentIntentId,
+      codiQrId: codiQrId ?? null,
+      numRef: numRef ?? null,
+      concept,
+      expiresAt,
+      savedPendingOffline,
+    };
+  }
+
+  /**
+   * Queries authoritative persisted backend status for a CoDi PaymentIntent and applies
+   * any newly arrived verified webhook events locally. Never fabricates payment confirmation.
+   */
+  async fetchCodiIntentStatus(paymentIntentId: string): Promise<PeyPaymentIntentStatusDto> {
+    try {
+      await this.syncAndRecoverPayments();
+    } catch {
+      // Proceed to direct status lookup so caller gets exact backend error if offline
+    }
+    return this.apiClient.getPaymentIntentStatus(paymentIntentId);
   }
 
   applyCashFiadoAbono(receivableId: string, amountCents: Cents) {
@@ -1168,6 +1270,26 @@ export class MerchantController {
           ]);
 
           const alreadyConfirmed = localIntent?.status === 'CONFIRMED';
+
+          // Additional real payment on an already-confirmed QR: record reconciliation alert, NEVER double-count sale!
+          if (ev.new_status === 'ADDITIONAL_PAYMENT_REVIEW') {
+            const reviewReason = `Pago adicional recibido (tx=${ev.provider_transaction_id ?? 'N/A'}) por ${ev.confirmed_amount_cents} centavos; requiere conciliación.`;
+            this.db.run(
+              `INSERT INTO payment_intent_reconciliation (
+                payment_intent_id, store_id, codi_qr_id, num_ref, concept,
+                additional_payment_count, additional_payment_total_cents, review_reason, created_at, updated_at
+              ) VALUES (?, ?, NULL, NULL, 'Cobro CoDi', 1, ?, ?, ?, ?)
+              ON CONFLICT(payment_intent_id) DO UPDATE SET
+                additional_payment_count = payment_intent_reconciliation.additional_payment_count + 1,
+                additional_payment_total_cents = payment_intent_reconciliation.additional_payment_total_cents + excluded.additional_payment_total_cents,
+                review_reason = excluded.review_reason,
+                updated_at = excluded.updated_at`,
+              [ev.payment_intent_id, this.storeId, ev.confirmed_amount_cents, reviewReason, ev.created_at, ev.created_at],
+            );
+            this.setLastPaymentEventSeq(ev.seq);
+            recoveredPayments += 1;
+            return;
+          }
 
           this.db.run(
             `UPDATE payment_intents SET status = ?, confirmed_amount_cents = ?, updated_at = ? WHERE id = ?`,

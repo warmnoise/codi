@@ -87,6 +87,7 @@ test('Audit 1: Restore RBAC (OWNER-only, cross-tenant blocked), full 15-table re
     peyWebhookSecret: WH_SECRET,
     authTokenSecret: AUTH_SECRET,
     peyClient: makeStubPey(nowSec),
+    peyLivePaymentsEnabled: true,
     nowSecondsProvider: () => nowSec,
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -297,6 +298,7 @@ test('Audit 2: Concurrent 2-device sync (sale+stock, dual sales, simultaneous ov
     peyWebhookSecret: WH_SECRET,
     authTokenSecret: AUTH_SECRET,
     peyClient: makeStubPey(nowSec),
+    peyLivePaymentsEnabled: true,
     nowSecondsProvider: () => nowSec,
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

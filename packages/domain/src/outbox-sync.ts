@@ -1050,45 +1050,88 @@ export class ServerSyncReceiver {
         return;
       }
 
+      case 'CASH_ENTRY':
       case 'EXPENSE':
       case 'CASH_WITHDRAWAL': {
         const cm = payload.cashMovement as {
           id?: string;
           cashSessionId?: string;
+          storeId?: string;
           employeeId?: string;
+          type?: string;
           amountCents?: number;
+          currency?: string;
           reason?: string;
           referenceId?: string;
           idempotencyKey?: string;
           createdAt?: string;
         } | undefined;
-        if (!cm?.id || !cm.cashSessionId || !cm.employeeId || typeof cm.amountCents !== 'number' || !cm.reason) {
+        if (
+          !cm?.id ||
+          !cm.cashSessionId ||
+          !cm.employeeId ||
+          typeof cm.amountCents !== 'number' ||
+          !Number.isSafeInteger(cm.amountCents) ||
+          !cm.reason ||
+          !cm.reason.trim()
+        ) {
           throw new SyncPayloadError('INVALID_CASH_MOVEMENT', `${eventType} missing required cashMovement fields`);
         }
-        const createdAt = cm.createdAt ?? nowIso;
-        this.ensureEmployee(storeId, cm.employeeId, createdAt);
-        this.serverDb.run(
-          `INSERT OR IGNORE INTO cash_movements (
-            id, cash_session_id, store_id, employee_id, type, amount_cents,
-            reason, reference_id, idempotency_key, sync_state, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?)`,
-          [
-            cm.id,
-            cm.cashSessionId,
-            storeId,
-            cm.employeeId,
-            eventType,
-            cm.amountCents,
-            cm.reason,
-            cm.referenceId ?? cm.id,
-            cm.idempotencyKey ?? idempotencyKey,
-            createdAt,
-          ],
+        if (cm.storeId && cm.storeId !== storeId) {
+          throw new SyncPayloadError(
+            'INVALID_CASH_MOVEMENT_STORE',
+            `${eventType} storeId mismatch (${cm.storeId} !== ${storeId})`,
+          );
+        }
+        if (cm.currency && cm.currency !== 'MXN') {
+          throw new SyncPayloadError('INVALID_CASH_MOVEMENT_CURRENCY', `${eventType} unsupported currency: ${cm.currency}`);
+        }
+        if (eventType === 'CASH_ENTRY' && cm.amountCents <= 0) {
+          throw new SyncPayloadError('INVALID_CASH_ENTRY_AMOUNT', 'CASH_ENTRY requires positive integer amountCents');
+        }
+        if ((eventType === 'EXPENSE' || eventType === 'CASH_WITHDRAWAL') && cm.amountCents >= 0) {
+          throw new SyncPayloadError('INVALID_CASH_OUTFLOW_AMOUNT', `${eventType} requires negative integer amountCents`);
+        }
+        const cashSession = this.serverDb.get<{ id: string }>(
+          `SELECT id FROM cash_sessions WHERE id = ? AND store_id = ?`,
+          [cm.cashSessionId, storeId],
         );
-        this.serverDb.run(`UPDATE cash_sessions SET expected_cash_cents = expected_cash_cents + ? WHERE id = ?`, [
-          cm.amountCents,
-          cm.cashSessionId,
-        ]);
+        if (!cashSession) {
+          throw new SyncPayloadError('CASH_SESSION_NOT_FOUND', `Cash session not found for ${eventType}: ${cm.cashSessionId}`);
+        }
+        const createdAt = cm.createdAt ?? nowIso;
+        const movementIdemKey = cm.idempotencyKey ?? idempotencyKey;
+        const cleanReason = cm.reason.trim();
+        const referenceId = (cm.referenceId ?? cm.id).trim() || cm.id;
+        this.ensureEmployee(storeId, cm.employeeId, createdAt);
+        const existingMovement = this.serverDb.get<{ id: string }>(
+          `SELECT id FROM cash_movements WHERE id = ? OR idempotency_key = ?`,
+          [cm.id, movementIdemKey],
+        );
+        if (!existingMovement) {
+          this.serverDb.run(
+            `INSERT INTO cash_movements (
+              id, cash_session_id, store_id, employee_id, type, amount_cents,
+              reason, reference_id, idempotency_key, sync_state, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SYNCED', ?)`,
+            [
+              cm.id,
+              cm.cashSessionId,
+              storeId,
+              cm.employeeId,
+              eventType,
+              cm.amountCents,
+              cleanReason,
+              referenceId,
+              movementIdemKey,
+              createdAt,
+            ],
+          );
+          this.serverDb.run(
+            `UPDATE cash_sessions SET expected_cash_cents = expected_cash_cents + ? WHERE id = ? AND store_id = ?`,
+            [cm.amountCents, cm.cashSessionId, storeId],
+          );
+        }
         return;
       }
 
@@ -1329,7 +1372,12 @@ export class OutboxSyncWorker {
       last_error: string | null;
       created_at: string;
       synced_at: string | null;
-    }>(`SELECT * FROM outbox_events WHERE sync_state = 'PENDING_SYNC' ORDER BY rowid ASC`);
+    }>(
+      `SELECT * FROM outbox_events
+       WHERE sync_state = 'PENDING_SYNC'
+          OR (sync_state = 'FAILED_CONFLICT' AND last_error LIKE 'UNKNOWN_EVENT_TYPE:%')
+       ORDER BY rowid ASC`,
+    );
 
     return rows.map((r) => ({
       id: r.id,

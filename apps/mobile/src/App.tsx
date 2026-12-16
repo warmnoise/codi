@@ -20,6 +20,7 @@ import { OpSqliteExecutor } from './db/opSqliteExecutor';
 import { MerchantController, type MobileSnapshot } from './controller/merchantController';
 import {
   createAndroidAcceptanceVaultStorage,
+  createAndroidAuthSessionStorage,
   createAndroidDemoVaultStorage,
   createAndroidVaultStorage,
   deriveNativeAndroidPbkdf2Sha256,
@@ -65,7 +66,7 @@ export function App({
   vaultStorage: injectedVaultStorage,
   demoVaultStorage: injectedDemoVaultStorage,
   allowDebugDemo,
-  apiBaseUrl = 'http://127.0.0.1:8787',
+  apiBaseUrl = 'http://localhost:8787',
 }: AppProps) {
   const [tab, setTab] = useState<Tab>('POS');
   const [activeProfile, setActiveProfile] = useState<VaultProfile>('production');
@@ -102,6 +103,7 @@ export function App({
     [injectedDemoVaultStorage],
   );
   const acceptanceVaultStorage = useMemo(() => createAndroidAcceptanceVaultStorage(), []);
+  const authSessionStorage = useMemo(() => createAndroidAuthSessionStorage(activeProfile), [activeProfile]);
 
   const isDemoMode = activeProfile === 'demo';
   const isAcceptanceMode = activeProfile === 'acceptance';
@@ -368,6 +370,10 @@ export function App({
             employeeId: ownerEmpId,
             deviceId: activeDeviceId,
           });
+          const persistedSync = ctrl.getSyncSettings();
+          if (persistedSync.apiBaseUrl) {
+            ctrl.configureRemoteSession({ apiBaseUrl: persistedSync.apiBaseUrl });
+          }
           if (!isExistingStore) {
             if (!setupStoreName.trim() || !/^\d{4,6}$/.test(setupOwnerPin)) {
               throw new VaultError(
@@ -419,6 +425,22 @@ export function App({
       }
 
       ownedDbRef.current = unlocked.db;
+      // Restore optional remote backend Bearer token (encrypted in Android Keystore) if valid and non-expired
+      try {
+        const savedRemote = await authSessionStorage.loadSession();
+        if (
+          savedRemote &&
+          savedRemote.storeId === activeStoreId &&
+          savedRemote.expSec > Math.floor(Date.now() / 1000)
+        ) {
+          (builtController as MerchantController).configureRemoteSession({
+            apiBaseUrl: savedRemote.apiBaseUrl,
+            bearerToken: savedRemote.token,
+          });
+        }
+      } catch {
+        // Non-blocking: Local-First mode always starts cleanly without remote session
+      }
       setLocalController(builtController);
       setSnapshot(builtSnapshot);
       setLocalSession(initialSession);
@@ -749,7 +771,7 @@ export function App({
               const p = snapshot.products.find((item) => item.barcode === barcode);
               return p ? { id: p.id, name: p.name, priceCents: p.priceCents } : null;
             }}
-            onCheckout={async ({ items, payments, customerId, checkoutIdempotencyKey }) => {
+            onCheckout={async ({ items, payments, customerId, checkoutIdempotencyKey, saveCodiPendingOffline }) => {
               const res = await controller.checkoutSale({
                 items: items.map((i) => ({
                   productId: i.productId,
@@ -761,13 +783,27 @@ export function App({
                 payments,
                 customerId,
                 checkoutIdempotencyKey,
+                saveCodiPendingOffline,
               });
               refresh();
               return {
+                saleId: res.sale.id,
+                paymentIntentId: res.paymentIntentId,
+                codiQrId: res.codiQrId,
+                numRef: res.numRef,
+                concept: res.concept,
+                qrString: res.qrString,
                 qrPayload: res.qrPayload,
                 paymentUrl: res.paymentUrl,
+                expiresAt: res.expiresAt,
+                savedPendingOffline: res.savedPendingOffline,
                 status: res.sale.status,
               };
+            }}
+            onRefreshCodiStatus={async (paymentIntentId) => {
+              const dto = await controller.fetchCodiIntentStatus(paymentIntentId);
+              refresh();
+              return dto;
             }}
           />
         )}
@@ -935,6 +971,28 @@ export function App({
               const res = await controller.syncAndRecoverPayments();
               refresh();
               return `Sincronizados: ${res.synced} · Pagos recuperados: ${res.recoveredPayments} · Conflictos: ${res.conflicts}`;
+            }}
+            remoteBackendConnected={controller.hasRemoteSession()}
+            onConnectRemoteBackend={async ({ apiBaseUrl: targetUrl, email, password }) => {
+              controller.setSyncSettings({ syncEnabled: true, apiBaseUrl: targetUrl });
+              controller.configureRemoteSession({ apiBaseUrl: targetUrl });
+              const auth = await controller.loginRemoteBackend(email, password);
+              try {
+                await authSessionStorage.saveSession({
+                  token: auth.token,
+                  sessionId: auth.sessionId,
+                  userId: auth.userId,
+                  email: auth.email,
+                  role: auth.role,
+                  storeId: auth.storeId,
+                  expSec: auth.expSec,
+                  apiBaseUrl: targetUrl,
+                });
+              } catch {
+                // Non-fatal if native keystore session save is unavailable in test environment
+              }
+              refresh();
+              return `Sesión backend conectada (${auth.email} · ${auth.role}).`;
             }}
           />
         )}

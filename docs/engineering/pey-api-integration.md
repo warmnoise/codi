@@ -1,84 +1,144 @@
-# Integración con `pey` y CoDi — Auditoría y Contrato (`pey-api-integration.md`)
+# Merchant OS — Guía Oficial de Integración `pey` API CoDi® (Producción / LIVE)
 
-**Fecha:** 2026-12-15 | **Rama:** `feat/merchant-os-mobile-mvp`  
-**Veredicto Global:** **CÓDIGO PREPARADO Y VALIDADO CON SIMULACIÓN (PASS)** · **SANDBOX OFICIAL DE `pey`: BLOCKED** *(Faltan credenciales oficiales `PEY_API_KEY` y `PEY_WEBHOOK_SECRET` del propietario; no se declara la integración operativa hasta probar contra sandbox oficial).*
-
----
-
-## 1. Endpoints Oficiales Contrastados con `docs.pey.mx`
-
-| Operación | Método y Ruta Oficial (`docs.pey.mx`) | Autenticación | Parámetros Clave | Respuesta Esperada | Errores / Manejo | Estado |
-|---|---|---|---|---|---|---|
-| **Crear QR CoDi® Dinámico** | `POST https://api.pey.mx/codi/qr` | `Authorization: Bearer <PEY_API_KEY>` | `amount` (MXN string `"350.00"`), `concept`, `reference`, `expirationSeconds` | `qrId`/`id`, `qrPayload`/`qr`, `expiresAt` | HTTP ≠ 2xx o timeout → deja `PaymentIntent` en `PROCESSING` (incierto) y devuelve `504` sin generar un segundo QR automático | **Código: PASS** · **Sandbox: BLOCKED** |
-| **Crear Link de Pago (CoDi + Tarjetas)** | `POST https://api.pey.mx/payment-link/create` | `Authorization: Bearer <PEY_API_KEY>` | `amount` (MXN string), `concept`, `reference`, `redirectUrl?` | `paymentLinkId` (ULID), `paymentUrl`/`url`, `expiresAt` | Mismo manejo seguro ante timeout y reintentos idempotentes | **Código: PASS** · **Sandbox: BLOCKED** |
-
-*Nota de rigor:* No se inventaron endpoints adicionales (ej. reembolsos o cancelación remota en `pey`). Si se habilitan en documentación de partner, se agregan al adaptador `HttpPeyClient` ([pey-client.ts](file:///home/lainux-mint/codi/apps/api/src/pey-client.ts)).
+**Estado:** Implementación completa en dominio, backend y móvil; pruebas automatizadas **29/29 PASS**; APK DEBUG y QA compilados.  
+**Pruebas LIVE / cobros reales:** **NO ejecutados todavía** — requieren configuración protegida de credenciales, túnel/servidor HTTPS público y autorización humana explícita del importe y cuenta bancaria receptora.
 
 ---
 
-## 2. Eventos Webhook Documentados y Mapeo Estricto (`Standard Webhooks`)
+## 1. Documentación oficial de referencia (`docs.pey.mx`)
 
-- **Cabeceras verificadas sobre bytes crudos (`rawBody`):** `webhook-id`, `webhook-timestamp`, `webhook-signature` (`v1,<base64>` HMAC-SHA256 con secreto `whsec_...`).
-- **Anti-replay:** Rechaza `|now - webhook-timestamp| > 300s` y bloquea `webhook-id` repetidos vía restricción `UNIQUE` en `payment_webhook_events`.
+- API CoDi: https://docs.pey.mx/docs/api/codi-api/
+- Crear QR (`POST /codi/qr`): https://docs.pey.mx/docs/api/create-qr/
+- Configurar webhooks: https://docs.pey.mx/docs/tutorials/getting-started/set-up-webhooks/
+- Webhook QR pagado (`codi.qr.payment_received`): https://docs.pey.mx/docs/webhooks/codi/qr/
+- Crear API Key: https://docs.pey.mx/docs/tutorials/getting-started/create-an-api-key/
 
-| Evento `pey` (`docs.pey.mx`) | Estatus `pey` | Estado Interno | Validaciones Obligatorias |
+> **Aviso de entorno LIVE:** La documentación oficial de `pey` marca Sandbox como *«Coming soon»*. La URL oficial **`https://api.pey.mx`** corresponde a **PRODUCCIÓN LIVE (dinero real vía Banxico CoDi)**. Nunca asumir que una API Key es sandbox por su nombre.
+
+---
+
+## 2. Variables de entorno requeridas (solo en el backend — NUNCA en móvil ni Git)
+
+| Variable | Requerida | Descripción | Ejemplo de formato (sin secretos reales) |
 |---|---|---|---|
-| `codi.qr.payment_received` | N/A | `CONFIRMED` | Firma HMAC cruda, `currency = MXN`, `amount == amount_cents`, `transactionId` presente |
-| `payment_link.status_updated` | `PROCESSING` | `PROCESSING` | Firma HMAC cruda, `paymentLinkId` existente |
-| `payment_link.status_updated` | `PARTIAL` | `PARTIALLY_PAID` | Firma HMAC cruda, suma de `transactions[]` registrada |
-| `payment_link.status_updated` | `PAID` | `CONFIRMED` | Firma HMAC cruda, suma de `transactions[] == amount_cents`, `transactionId` presente |
-| *Cualquier evento no documentado* | *No mapeado* | `UNMAPPED_EVENT` (HTTP 202) | Registrado en `payment_webhook_events` para revisión en `/v1/stores/:storeId/discrepancies` |
+| `APP_ENV` | Sí | Entorno de ejecución (`local` \| `sandbox` \| `production`). | `production` (o `local` en pruebas con `adb reverse`) |
+| `HOST` | Sí en prod | Interfaz de escucha del API (`127.0.0.1` por defecto en `local`). | `127.0.0.1` |
+| `PORT` | Opcional | Puerto HTTP local del backend (`8787` por defecto). | `8787` |
+| `DB_PATH` | Opcional | Ruta del archivo SQLite del backend (`./merchant-os-api.db`). | `/var/lib/merchant-os/api.db` |
+| `PEY_BASE_URL` | Opcional | URL oficial de `pey` (`https://api.pey.mx` por defecto; requiere HTTPS en `production`). Acepta fallback `PEY_API_BASE_URL`. | `https://api.pey.mx` |
+| `PEY_API_KEY` | Sí para CoDi | API Key de `portal.pey.mx` vinculada a la cuenta receptora CoDi. | *(inyectar desde secret manager / shell protegido)* |
+| `PEY_WEBHOOK_SECRET` | Sí | Secreto de firma Standard Webhooks del portal `pey` (prefijo `whsec_`). | *(inyectar desde secret manager / shell protegido)* |
+| `AUTH_TOKEN_SECRET` | Sí | Secreto HMAC de ≥ 32 caracteres para firmar sesiones Bearer del backend. | *(generar con `openssl rand -hex 32`)* |
+| `CORS_ALLOWED_ORIGINS` | Opcional | Lista separada por comas de orígenes permitidos. | `https://app.tu-comercio.mx` |
+| `TRUST_PROXY` | Opcional | `true` si corre detrás de reverse proxy / túnel HTTPS (Caddy, Nginx, Cloudflare Tunnel). | `true` |
+
+### Arranque seguro del backend en Linux (variables solo en memoria del proceso)
+```bash
+export APP_ENV=local
+export HOST=127.0.0.1
+export PORT=8787
+export PEY_BASE_URL=https://api.pey.mx
+export PEY_API_KEY="<TU_PEY_API_KEY>"
+export PEY_WEBHOOK_SECRET="<TU_WHSEC_DE_PEY>"
+export AUTH_TOKEN_SECRET="$(openssl rand -hex 32)"
+export TRUST_PROXY=true
+
+pnpm --filter @merchant-os/api start
+```
+
+Comprobación rápida de salud:
+```bash
+curl -s http://127.0.0.1:8787/health
+# => {"ok":true,"service":"merchant-os-api"}
+```
 
 ---
 
-## 3. Higiene de Secretos y Configuración Pendiente
+## 3. Contrato oficial implementado
 
-| Control | Estado | Evidencia |
-|---|---|---|
-| Credenciales vía variables de entorno (`PEY_API_KEY`, `PEY_WEBHOOK_SECRET`, `AUTH_TOKEN_SECRET`) | **PASS** | [apps/api/src/index.ts](file:///home/lainux-mint/codi/apps/api/src/index.ts) falla cerrado (`exit(1)`) si faltan `PEY_WEBHOOK_SECRET` o `AUTH_TOKEN_SECRET`. |
-| Cero API keys, secretos o llaves privadas en React Native, APK, repositorio o logs | **PASS** | Escaneo `grep` en `packages/domain/src`, `apps/api/src` y `apps/mobile/src` devolvió **0 secretos embebidos** (solo constante literal `'whsec_'` en el parser de prefijo). |
-| Conexión de cuenta CLABE del comercio y pruebas en sandbox oficial de `pey` | **BLOCKED** | Pendiente: (1) registrar cuenta de comercio y CLABE en portal `pey`, (2) generar API Key y Webhook Secret `whsec_...` en sandbox, (3) configurar URL HTTPS pública hacia `POST /v1/webhooks/pey` y cargar secretos en gestor de secretos / `.env` local. |
+### A. Generación de QR (`POST /v1/payments/codi-qr` → `POST https://api.pey.mx/codi/qr`)
+- **Backend valida:** autenticación Bearer + pertenencia a `storeId` + `amountCents > 0` + estado de venta (`OPEN`/`PARTIALLY_PAID`) y saldo pendiente (`amountCents <= amount_due_cents`) + idempotencia por `idempotencyKey` y guardia única por venta activa.
+- **Payload enviado a `pey`:**
+  ```json
+  {
+    "amount": 150.5,
+    "concept": "Venta Cafe Molido 500g",
+    "numRef": "7654321",
+    "expiration": 600,
+    "metadata": {
+      "storeId": "str_acceptance",
+      "saleId": "sal_...",
+      "paymentIntentId": "pi_..."
+    }
+  }
+  ```
+- **Reglas estrictas:**
+  - `amount`: número JSON en pesos MXN derivado de centavos enteros (`Number((amountCents / 100).toFixed(2))`).
+  - `concept`: saneado y limitado a máximo **40 caracteres**.
+  - `numRef`: referencia numérica estricta `^[0-9]{1,7}$` (1–7 dígitos).
+  - `expiration`: entero en segundos (`0` o `>= 360`; por defecto `600`).
+  - **Nunca marca la venta como pagada** por recibir HTTP `201` ni por mostrar el QR.
+- **Respuesta guardada y devuelta a la app móvil:** `paymentIntentId`, `codiQrId`, `numRef`, `concept`, `qrString` (y alias `qrPayload`), `expirationSeconds`, `expiresAt`, más respaldo completo `provider_raw_response` en `payment_intent_reconciliation`.
+- **Manejo de errores `pey`:**
+  - `400`/`422` → `FAILED` (`400 PEY_BAD_REQUEST`)
+  - `401`/`403` → `FAILED` (`502 PEY_AUTH_FAILED`)
+  - `429` → `PROCESSING` incierto (`429 PEY_RATE_LIMITED`, bloquea emisión de 2.º QR)
+  - `500`/`502`/`503`/`504`/timeout → `PROCESSING` incierto (`502`/`503`/`504`, bloquea emisión de 2.º QR hasta conciliar)
+
+### B. Recepción y verificación de webhooks (`POST /v1/webhooks/pey`)
+- Lee el cuerpo HTTP crudo exacto (`readRawBody`) **antes** de parsear JSON.
+- Valida firma **Standard Webhooks** (`webhook-id`, `webhook-timestamp`, `webhook-signature` `v1,...`) con `timingSafeEqual` y ventana anti-replay de ±300 s.
+- Soporta el payload plano oficial `codi.qr.payment_received` (`codiQrId`, `numRef`, `amount`, `concept`, `datePaid`, `transactionId`, `apiKeyId`, `metadata`).
+- **Deduplicación doble:** por `webhook-id` **y** por `provider_transaction_id` (`transactionId`).
+- **Protección contra pagos múltiples en un mismo QR vigente:**
+  - Si un QR ya está `CONFIRMED` y llega un segundo pago auténtico con un nuevo `transactionId`:
+    - **No** duplica la venta ni altera `sales.paid_cents` ni el cajón de efectivo.
+    - Registra `DISCREPANCY_FLAGGED` (`ADDITIONAL_PAYMENT_RECEIVED`) en `payment_webhook_events`.
+    - Incrementa `additional_payment_count` y `additional_payment_total_cents` en `payment_intent_reconciliation`.
+    - Emite un evento recuperable `ADDITIONAL_PAYMENT_REVIEW` en `payment_status_events` para que la app muestre **`PAGO ADICIONAL / REVISIÓN`** y permita conciliar el dinero extra recibido sin perderlo.
+
+### C. Consulta de estado y recuperación con app cerrada
+- `GET /v1/payments/:paymentIntentId` (autenticado por tienda): devuelve estado autoritativo persistido (`displayStatus`: `PENDING` | `PAID` | `EXPIRED` | `ERROR` | `ADDITIONAL_PAYMENT_REVIEW`), `providerTransactionId`, `additionalPaymentCount`, `additionalPaymentTotalCents` y `reviewReason`.
+- `GET /v1/stores/:storeId/payment-events?sinceSeq=N`: cursor monotónico para reconciliar confirmaciones y revisiones de pago adicional incluso si Merchant OS estuvo cerrado durante el pago.
 
 ---
 
-## 4. Guía Operativa de Integración Oficial en Sandbox (Sección E — Sin Credenciales en Repo)
+## 4. Cómo habilitar el endpoint HTTPS público para webhooks de `pey`
 
-### 4.1 Variables de Entorno Requeridas (`apps/api/src/config.ts`)
-Configurar exclusivamente vía gestor de secretos o `.env` local (ignorado en `.gitignore`):
+`pey` **NO** puede enviar webhooks a `http://127.0.0.1:8787`. Para pruebas LIVE controladas o producción, expón únicamente el backend mediante HTTPS TLS válido:
 
-| Variable | Local | Sandbox | Producción | Obligatoria |
-|---|---|---|---|---|
-| `APP_ENV` | `local` | `sandbox` | `production` | Sí |
-| `HOST` | `127.0.0.1` (default) | IP privada/contenedor explícita | IP privada detrás de proxy TLS | Sí en sandbox/prod |
-| `PORT` | `8787` | `8787` (interno) | Interno detrás de Nginx/Caddy | No (default `8787`) |
-| `DB_PATH` | `./merchant-os-api.db` | Ruta persistente cifrada | Ruta persistente + backups PITR | No |
-| `PEY_API_BASE_URL` | `https://sandbox.api.pey.mx` | `https://sandbox.api.pey.mx` | `https://api.pey.mx` (HTTPS obligatorio) | No (default por entorno) |
-| `PEY_API_KEY` | Opcional (mock) | API Key Sandbox de `pey` | API Key Producción (gestor secretos) | Sí en sandbox/prod |
-| `PEY_WEBHOOK_SECRET` | `whsec_...` local | Secreto Webhook Sandbox `whsec_...` | Secreto Webhook Prod `whsec_...` | **Sí (siempre)** |
-| `AUTH_TOKEN_SECRET` | ≥32 caracteres aleatorios | ≥32 caracteres aleatorios | ≥32 caracteres rotables (KMS/Secrets) | **Sí (siempre)** |
-| `CORS_ALLOWED_ORIGINS` | Vacío o origen dev | Origen app sandbox | `https://app.<dominio>` | Recomendada |
-| `TRUST_PROXY` | `false` | `true` (si usa túnel/proxy) | `true` (proxy TLS) | Según proxy |
+### Opción A (Producción recomendada — servidor propio / VPS + Reverse Proxy TLS)
+- Despliega `@merchant-os/api` escuchando en `127.0.0.1:8787` (`TRUST_PROXY=true`).
+- Configura Caddy o Nginx con certificado TLS automático apuntando `https://api.tu-dominio.mx` → `http://127.0.0.1:8787`.
+- Registra en `portal.pey.mx` → **Developer → Webhooks** la URL:
+  `https://api.tu-dominio.mx/v1/webhooks/pey`
+- Suscribe el evento: `codi.qr.payment_received` (y opcionalmente `payment_link.status_updated`).
+- Copia el secreto `whsec_...` generado por `pey` a `PEY_WEBHOOK_SECRET` y reinicia el backend.
 
-### 4.2 Procedimiento de Registro de Webhook en `pey`
-1. Exponer temporalmente `POST /v1/webhooks/pey` detrás de un túnel HTTPS (ej. Cloudflare Tunnel / proxy TLS) asegurando que el proxy **NO modifique ni re-serialice los bytes crudos del cuerpo HTTP**.
-2. En el panel de desarrollador de `pey` (`docs.pey.mx`), registrar la URL HTTPS `https://<host-sandbox>/v1/webhooks/pey` y suscribirse a `codi.qr.payment_received` y `payment_link.status_updated`.
-3. Copiar el secreto `whsec_...` al gestor de secretos / `.env` local como `PEY_WEBHOOK_SECRET` (nunca en el repositorio ni en React Native).
+### Opción B (Desarrollo controlado con túnel HTTPS temporal + Xiaomi USB)
+1. Instalar `cloudflared` (sin abrir puertos en el router):
+   ```bash
+   cloudflared tunnel --url http://127.0.0.1:8787
+   ```
+2. Verificar accesibilidad externa:
+   ```bash
+   curl -s https://<subdominio>.trycloudflare.com/health
+   # Debe responder {"ok":true,"service":"merchant-os-api"}
+   ```
+3. Registrar `https://<subdominio>.trycloudflare.com/v1/webhooks/pey` en `portal.pey.mx` y asignar el `whsec_...` resultante a `PEY_WEBHOOK_SECRET`.
+4. Para que el Xiaomi físico acceda al backend local durante desarrollo:
+   ```bash
+   adb -s YLSOGYCA4H5579WO reverse tcp:8787 tcp:8787
+   ```
+   *(Para `app-debug.apk` agregar también `adb reverse tcp:8081 tcp:8081`; `app-qa.apk` lleva el bundle JS embebido.)*
+5. En Merchant OS (perfil `ENTORNO ACEPTACIÓN QA`), ir a **Equipo → Sync (Opc.)**, indicar `http://127.0.0.1:8787` e iniciar sesión remota con la cuenta OWNER del backend.
 
-### 4.3 Verificación de Firmas (`Standard Webhooks`)
-1. Leer bytes crudos exactos (`rawBody`).
-2. Extraer `webhook-id`, `webhook-timestamp` y `webhook-signature`.
-3. Verificar `|nowSec - Number(webhook-timestamp)| <= 300` (anti-replay).
-4. Calcular `HMAC-SHA256(base64_decode(whsec_secret), "${webhook-id}.${webhook-timestamp}.${rawBody}")` y comparar con `timingSafeEqual` contra cada firma `v1,<base64>`.
-5. Verificar unicidad de `webhook-id` en `payment_webhook_events` antes de aplicar cambios.
+---
 
-### 4.4 Procedimiento de Prueba de Pago en Sandbox (Sin Dinero Real)
-1. Iniciar API en modo sandbox (`APP_ENV=sandbox HOST=127.0.0.1 ... pnpm --filter @merchant-os/api dev`).
-2. Registrar usuario inicial `OWNER` (`POST /v1/auth/register`) y obtener token Bearer (`POST /v1/auth/login`).
-3. Crear cobro CoDi QR (`POST /v1/payments/codi-qr` con `idempotencyKey` único) y verificar respuesta `201` (`status: PENDING`, `qrPayload`).
-4. Simular o completar el pago **únicamente en entorno sandbox de `pey`** (nunca cargos reales).
-5. Verificar en logs de `pey` respuesta HTTP `200`, en DB actualización a `CONFIRMED`, y desde el cliente móvil `GET /v1/stores/:storeId/payment-events?sinceSeq=0`.
+## 5. Requisitos pendientes antes de ejecutar la primera transacción real (LIVE)
 
-### 4.5 Procedimiento de Conciliación y Recuperación
-1. **Intención incierta (`PROCESSING` por timeout / respuesta perdida):** NO generar otro QR automático; el reintento devuelve `409 PAYMENT_INTENT_IN_FLIGHT_OR_UNCERTAIN` y `/expire` bloquea expiración manual (`409`). Si `pey` sí creó el QR y posteriormente llega el webhook con `reference = intentId`, `PeyWebhookProcessor` lo concilia automáticamente y rellena `provider_intent_id`.
-2. **Discrepancias (sobrepago, pago post-expiración, venta cancelada, evento fuera de orden o no mapeado):** Consultar `GET /v1/stores/:storeId/discrepancies` con token `OWNER` para revisión manual y acción compensatoria documentada.
-3. **Recuperación tras cierre/reinicio de app móvil:** Al volver a primer plano, la app consulta `GET /v1/stores/:storeId/payment-events?sinceSeq=<lastSeq>` y sincroniza localmente los cobros confirmados.
+1. **Credenciales LIVE en entorno protegido:** definir `PEY_API_KEY`, `PEY_WEBHOOK_SECRET` y `AUTH_TOKEN_SECRET` únicamente en variables de entorno del backend.
+2. **Endpoint HTTPS público verificado:** desplegar el backend con TLS o levantar túnel HTTPS temporal y confirmar `GET /health` desde internet + registro del webhook en `portal.pey.mx`.
+3. **Verificación de cuenta bancaria receptora:** confirmar en `portal.pey.mx` que la cuenta CoDi vinculada a la API Key pertenece exclusivamente al propietario (nunca terceros sin autorización).
+4. **Autorización humana explícita pre-pago:** aprobar el entorno **LIVE (`https://api.pey.mx`)**, la cuenta receptora y el importe exacto de micro-prueba (ej. `$0.01 MXN` o `$1.00 MXN`) antes de emitir el QR real y escanearlo desde el segundo teléfono bancario.
+5. **Instalación de la APK actualizada (`app-qa.apk` o `app-debug.apk`) in-place** (`adb install -r`, sin `pm clear` ni desinstalación, operando exclusivamente en `merchant_os_acceptance.db`).

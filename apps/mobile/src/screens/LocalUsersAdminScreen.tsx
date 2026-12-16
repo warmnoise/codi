@@ -28,6 +28,8 @@ export interface LocalUsersAdminScreenProps {
   onResetPin: (targetEmployeeId: string, newPin: string) => void;
   onSaveSyncSettings: (input: { syncEnabled: boolean; apiBaseUrl: string | null }) => void;
   onManualSyncNow: () => Promise<string>;
+  remoteBackendConnected?: boolean;
+  onConnectRemoteBackend?: (input: { apiBaseUrl: string; email: string; password: string }) => Promise<string>;
 }
 
 type Section = 'EMPLOYEES' | 'AUDIT' | 'SYNC';
@@ -45,6 +47,8 @@ export function LocalUsersAdminScreen({
   onResetPin,
   onSaveSyncSettings,
   onManualSyncNow,
+  remoteBackendConnected = false,
+  onConnectRemoteBackend,
 }: LocalUsersAdminScreenProps) {
   const [section, setSection] = useState<Section>('EMPLOYEES');
   const [fullName, setFullName] = useState('');
@@ -59,6 +63,8 @@ export function LocalUsersAdminScreen({
   const [resetPinValue, setResetPinValue] = useState('');
 
   const [apiUrlText, setApiUrlText] = useState(syncSettings.apiBaseUrl ?? '');
+  const [remoteEmail, setRemoteEmail] = useState('');
+  const [remotePassword, setRemotePassword] = useState('');
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -339,11 +345,14 @@ export function LocalUsersAdminScreen({
           </Text>
           <TextInput placeholderTextColor="#6B7280"
             style={styles.input}
-            placeholder="URL opcional del backend (ej. https://api.tu-comercio.mx)"
+            placeholder="http://localhost:8787 (USB) o https://api.tu-comercio.mx"
             value={apiUrlText}
             onChangeText={setApiUrlText}
             autoCapitalize="none"
           />
+          <Text style={styles.metaSmall}>
+            Por USB con ADB Reverse usa http://localhost:8787 (HTTP, sin 's' en https).
+          </Text>
           <View style={styles.actionRow}>
             <Pressable
               style={[styles.primaryBtn, { flex: 1 }]}
@@ -379,6 +388,64 @@ export function LocalUsersAdminScreen({
               </Pressable>
             ) : null}
           </View>
+
+          {onConnectRemoteBackend ? (
+            <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderTopColor: '#E5E7EB', gap: 8 }}>
+              <Text style={styles.cardTitle}>
+                Sesión Backend para CoDi / pey ({remoteBackendConnected ? 'CONECTADA' : 'DESCONECTADA'})
+              </Text>
+              <Text style={styles.metaSmall}>
+                Las credenciales de pey viven exclusivamente en el backend. Inicia sesión remota solo cuando desees
+                emitir códigos QR CoDi desde este dispositivo.
+              </Text>
+              <TextInput
+                placeholderTextColor="#6B7280"
+                style={styles.input}
+                placeholder="Correo de cuenta backend (ej. owner@comercio.mx)"
+                value={remoteEmail}
+                onChangeText={setRemoteEmail}
+                autoCapitalize="none"
+                keyboardType="email-address"
+              />
+              <TextInput
+                placeholderTextColor="#6B7280"
+                style={styles.input}
+                placeholder="Contraseña de cuenta backend"
+                value={remotePassword}
+                onChangeText={setRemotePassword}
+                secureTextEntry
+              />
+              <Pressable
+                style={styles.primaryBtn}
+                onPress={() => {
+                  setErrorMsg(null);
+                  setStatusMsg(null);
+                  const targetUrl = apiUrlText.trim() || syncSettings.apiBaseUrl || 'http://localhost:8787';
+                  void onConnectRemoteBackend({
+                    apiBaseUrl: targetUrl,
+                    email: remoteEmail.trim(),
+                    password: remotePassword,
+                  })
+                    .then((msg) => {
+                      setRemotePassword('');
+                      setStatusMsg(msg);
+                    })
+                    .catch((e) => {
+                      const raw = e instanceof Error ? e.message : 'No se pudo conectar con backend.';
+                      if (/network request failed/i.test(raw) && /^https:\/\/(localhost|127\.0\.0\.1)/i.test(targetUrl)) {
+                        setErrorMsg(
+                          'Error de red/TLS: el servidor local USB escucha HTTP, no HTTPS. Cambia a http://localhost:8787.',
+                        );
+                        return;
+                      }
+                      setErrorMsg(raw);
+                    });
+                }}
+              >
+                <Text style={styles.primaryBtnText}>Conectar Sesión Backend (CoDi)</Text>
+              </Pressable>
+            </View>
+          ) : null}
         </View>
       ) : null}
     </ScrollView>

@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "node --experimental-strip-types src/index.ts",
+    "dev": "node --env-file-if-exists=.env --experimental-strip-types src/index.ts",
+    "start": "node --experimental-strip-types src/index.ts",
+    "webhook:ingress": "node --experimental-strip-types src/webhook-ingress-main.ts",
     "test": "node --experimental-strip-types --test test/*.test.ts",
     "typecheck": "tsc --noEmit"
   },
