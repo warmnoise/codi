@@ -98,6 +98,8 @@ adb install -r apps/front/android/app/build/outputs/apk/debug/app-debug.apk
 
 ---
 
-## Seguridad
-- Las llaves secretas (`apps/api/.env`, `apps/front/.env.production`, `*.db`) están excluidas en `.gitignore` y nunca deben subirse al repositorio.
-- Para producción con webhooks en tiempo real, `apps/api` valida firmas `webhook-id`, `webhook-timestamp` y `webhook-signature` mediante `timingSafeEqual` y deduplicación por `provider_transaction_id`.
+## Seguridad y cumplimiento (Hackatón México)
+- **Nombre e independencia**: **Merchant OS** es una solución independiente integrada con **CoDi** mediante el API oficial de **pey** (no es un producto oficial de pey ni de Banco de México).
+- **Resguardo de credenciales**: las llaves (`PEY_API_KEY`, `PEY_WEBHOOK_SECRET`, `AUTH_TOKEN_SECRET`) viven exclusivamente en el backend (`apps/api/.env`, excluido de Git) y **nunca** deben incluirse en repositorios públicos ni en compilaciones cliente distribuidas a terceros. El modo directo (`VITE_PEY_DIRECT_QR`) es únicamente para pruebas locales controladas en dispositivo de desarrollo.
+- **Validación criptográfica**: `apps/api` verifica las firmas `webhook-id`, `webhook-timestamp` y `webhook-signature` (`Standard Webhooks`) con `timingSafeEqual` y deduplicación por `provider_transaction_id`.
+- **Originalidad y dependencias**: la integración con CoDi vía el API de pey, el backend SQLite, el dominio compartido y la app móvil Android con Capacitor se construyeron durante el Periodo de Construcción usando librerías open source (`React`, `Vite`, `Tailwind CSS`, `Capacitor`, `qrcode`).
