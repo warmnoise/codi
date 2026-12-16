@@ -1,5 +1,6 @@
 import { Navigate, Route, Routes, useLocation } from "react-router";
 import MainLayout from "./components/MainLayout";
+import MobileViewportGuard from "./components/MobileViewportGuard";
 import { AuthProvider } from "./context/AuthProvider";
 import { CashMovementsProvider } from "./context/CashMovementsProvider";
 import Login from "./pages/auth/Login";
@@ -87,40 +88,42 @@ function PaymentRejectedRoute() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <CashMovementsProvider>
-        <div className="min-h-dvh flex justify-center sm:items-center bg-surface">
-          <Routes>
-            <Route element={<MainLayout />}>
-              <Route path={APP_ROUTES.cashAndFinances} element={<CashAndFinances />} />
-              <Route path={APP_ROUTES.calculator} element={<Calculator />} />
-              <Route path={APP_ROUTES.fiado} element={<Fiado />} />
-              <Route path={APP_ROUTES.stock} element={<Stock />} />
-              <Route path={APP_ROUTES.history} element={<History />} />
-              <Route path={APP_ROUTES.team} element={<Team />} />
-            </Route>
+    <MobileViewportGuard>
+      <AuthProvider>
+        <CashMovementsProvider>
+          <div className="min-h-dvh flex justify-center sm:items-center bg-surface">
+            <Routes>
+              <Route element={<MainLayout />}>
+                <Route path={APP_ROUTES.cashAndFinances} element={<CashAndFinances />} />
+                <Route path={APP_ROUTES.calculator} element={<Calculator />} />
+                <Route path={APP_ROUTES.fiado} element={<Fiado />} />
+                <Route path={APP_ROUTES.stock} element={<Stock />} />
+                <Route path={APP_ROUTES.history} element={<History />} />
+                <Route path={APP_ROUTES.team} element={<Team />} />
+              </Route>
 
-            <Route path={APP_ROUTES.login} element={<Login />} />
-            <Route path={APP_ROUTES.qr} element={<QRWindowRoute />} />
-            <Route
-              path={APP_ROUTES.paymentConfirmation}
-              element={<PaymentConfirmationRoute />}
-            />
-            <Route
-              path={APP_ROUTES.paymentApproved}
-              element={<PaymentApprovedRoute />}
-            />
-            <Route
-              path={APP_ROUTES.paymentRejected}
-              element={<PaymentRejectedRoute />}
-            />
-            <Route
-              path="*"
-              element={<Navigate to={APP_ROUTES.cashAndFinances} replace />}
-            />
-          </Routes>
-        </div>
-      </CashMovementsProvider>
-    </AuthProvider>
+              <Route path={APP_ROUTES.login} element={<Login />} />
+              <Route path={APP_ROUTES.qr} element={<QRWindowRoute />} />
+              <Route
+                path={APP_ROUTES.paymentConfirmation}
+                element={<PaymentConfirmationRoute />}
+              />
+              <Route
+                path={APP_ROUTES.paymentApproved}
+                element={<PaymentApprovedRoute />}
+              />
+              <Route
+                path={APP_ROUTES.paymentRejected}
+                element={<PaymentRejectedRoute />}
+              />
+              <Route
+                path="*"
+                element={<Navigate to={APP_ROUTES.cashAndFinances} replace />}
+              />
+            </Routes>
+          </div>
+        </CashMovementsProvider>
+      </AuthProvider>
+    </MobileViewportGuard>
   );
 }
