@@ -25,7 +25,7 @@ function QRCodeCard({
       </h3>
 
       <div className="flex-1 min-h-0 w-full flex items-center justify-center">
-        <div className="h-full max-h-52 max-w-full aspect-square bg-white neo-border p-3 grid place-items-center">
+        <div className="h-full max-h-72 max-w-full aspect-square bg-white neo-border p-2 grid place-items-center">
           {isLoading && (
             <span className="font-mono text-xs font-bold text-center animate-pulse">
               GENERANDO QR...
